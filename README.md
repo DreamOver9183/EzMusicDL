@@ -10,7 +10,7 @@
 - 以歌名搜尋，或直接貼上 YouTube 連結
 - 一鍵下載純 MP3，存到 Windows「下載」資料夾（可在設定中更改）
 - 「已下載音樂」頁面：列出已下載的歌曲，可直接播放或在資料夾中顯示
-- 下載佇列重新啟動後仍會保留
+- 下載佇列重新啟動後仍會保留，未完成的下載會接著下載
 - 自動下載並更新 yt-dlp、ffmpeg，程式本身也會自動檢查更新
 - 「設定與修復」：更改存檔位置、修復下載引擎、複製診斷紀錄
 - 深色介面
@@ -47,7 +47,7 @@ pip install pytest
 python -m pytest tests -q
 ```
 
-預設執行 213 個離線測試（含在暫存目錄實際執行更新用 PowerShell 腳本的情境，約需一分鐘）。需要外部工具或外網的測試標記為 `network`，以 `python -m pytest tests -q -m network` 另外執行。其中實際下載音訊的測試另需設定環境變數 `EZDL_ALLOW_DOWNLOAD=1`。
+預設執行 241 個離線測試（含在暫存目錄實際執行更新用 PowerShell 腳本的情境，約需一分鐘）。需要外部工具或外網的測試標記為 `network`，以 `python -m pytest tests -q -m network` 另外執行。其中實際下載音訊的測試另需設定環境變數 `EZDL_ALLOW_DOWNLOAD=1`。
 
 ## 使用方式
 

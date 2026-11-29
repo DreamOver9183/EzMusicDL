@@ -34,7 +34,12 @@
 - 背景下載的狀態轉換（完成、失敗、進度）在同一個 `queue_lock` 區塊內檢查取消並寫入。
 - yt-dlp 的輸出目錄一律是任務暫存夾（`core/task_files.py`），成功後由 `move_to_output` 搬到下載資料夾；同名加 ` (2)`，任何情況都不覆蓋或修改使用者原有的檔案。
 - 刪除任務暫存夾只透過 `task_files` 的函式。處理下載資料夾內的內容時不可用 `os.walk`、`rglob`、`shutil.rmtree`。
-- 佇列項目離開佇列一律經由 `DownloadManager._remove_items`。
+- 佇列項目離開佇列一律經由 `DownloadManager._remove_items`（它負責暫存夾與 `removed` 事件）。
+- `DownloadManager` 建構時不下載；介面註冊完監聽後呼叫 `start()`。使用者的新增與重試動作視同已啟動。
+- 介面用 `add_listener`（事件在任意執行緒、鎖外送出，需用 `root.after` 轉回主執行緒）與 `get_snapshot()` 取得狀態，不直接改佇列物件。
+- 關閉與更新中斷的下載在佇列檔寫成 `pending`，下次啟動續傳；使用者取消或移除的不復活。
+- worker 先完成自己的暫存夾清理，並在同一個鎖區塊確認不需再清理後才解除登記；仍登記中的 id 不可再啟動。
+- 背景取資訊用固定數量的 daemon 執行緒（`core/info_fetcher.py`），不用 `ThreadPoolExecutor`。
 - 音訊格式定義在 `core/audio_formats.py`；網址分類與批次過濾在 `core/input_classifier.py`（純函式）。
 - 使用者可見文字一律繁體中文，只保留必要技術名詞，不使用 Emoji。
 
@@ -115,6 +120,10 @@
 - 下載夾已有同名檔時，舊檔被改寫中繼資料，或舊檔被當成新下載回報成功（實測） → yt-dlp 發現最終檔已存在就跳過下載並對它做後處理 → 輸出到任務暫存夾，完成後自己搬移。
 - 清理暫存夾刪掉了 junction 指向的外部檔案 → Python 3.12 的 `os.walk(followlinks=False)` 只擋 symlink、不擋 junction，`rglob` 同樣可能走進去 → 用 `os.scandir` 自己遞迴，**進入之前**先檢查 reparse point 屬性。
 - 開著封面時，一般下載錯誤被當成封面錯誤（預防） → yt-dlp 在下載媒體**之前**就轉換縮圖，最後看到的後處理行不代表失敗點 → 以 `ERROR:` 行內容判斷，看到 `[download]` 行就清掉後處理記錄。
+
+- 競態測試通過卻沒測到目標 → 假函式在**第一次**呼叫就阻塞，而同一函式在流程更早處也會呼叫 → 用事件標記流程已走到目標階段才阻塞，並放回缺陷確認失敗。
+- 同一測試的後半段什麼都沒發生 → 前半段呼叫 `stop_all_downloads()` 關閉了共用的行程追蹤器 → 停止後的情境另開測試函式。
+- 測試可能寫到暫存目錄以外 → 用固定磁碟路徑製造寫入錯誤 → 用假函式丟例外，路徑一律在 `tmp_path`。
 
 ### 打包與設定
 
