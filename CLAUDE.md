@@ -26,6 +26,8 @@
 - `core/` 不新增對 `gui/` 的直接依賴。現況是 `download_manager.py` 透過 `utils/notifications.py` 間接依賴 GUI。
 - 所有可寫路徑都經由 `utils/paths.py`。免安裝版的根目錄是執行檔所在資料夾；從原始碼執行時是 repo 根目錄。
 - 色票放 `gui/theme.py`，圖示放 `gui/icons.py`，錯誤分類與說明放 `utils/error_translations.py`。
+- 介面只有單一深色，不提供淺色模式。`COLORS` 的值是單一色碼字串；文字顏色與底色的組合只能用 `TEXT_PAIRS` 列出的配對，新增配對要同時過對比測試。品牌色與 `status_danger` 不當文字色（錯誤文字用 `danger_text`）。舊色鍵別名只供舊畫面使用。
+- `theme.py` 匯入時不建立任何 Tk 物件；等寬字型用 `mono_font()`。
 - 版本號單一來源是 `src/ytdlp_gui/__init__.py`；`pyproject.toml` 要一致。
 - yt-dlp 一律經由 `core/process_tracker.py` 啟動（呼叫當下用 `process_tracker.tracker`，不可 `from ... import tracker`），離開函式前結束仍在執行的行程再解除登記。更新用的 PowerShell 腳本**不可**納入追蹤。
 - 關閉視窗與更新退出共用 `stop_all_downloads()`：之後不啟動任何新行程、不送 UI 回呼、不 `join` worker 執行緒。
@@ -107,4 +109,6 @@
 
 ### 介面
 
-- 把色票改成單一字串後圖示出錯（靜態閱讀） → `gui/icons.py` 把顏色當淺／深色 tuple 解包 → `theme.py` 與 `icons.py` 在同一次變更中修改。
+- 改色票型別時圖示會跟著壞（預防） → `gui/icons.py` 直接使用 `COLORS` 的值 → `theme.py` 與 `icons.py` 在同一次變更中修改。
+- 靜態掃描全過，畫面上仍有不合法的配色 → 掃描只看 `text_color` 那一行，看不到父容器的底色 → 驗收時在真實視窗走訪帶文字的元件，沿父層找出實際底色再比對 `TEXT_PAIRS`。
+- 掃描 `COLORS["鍵"]` 的測試誤報不存在的色鍵 → regex 也比對到 `_VARIANT_COLORS["鍵"]` 的尾段 → 掃描識別字的 regex 前面加 `(?<![A-Za-z0-9_])`。
