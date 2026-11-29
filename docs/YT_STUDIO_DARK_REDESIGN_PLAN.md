@@ -98,6 +98,7 @@ Windows 免安裝 YouTube 音樂下載器（Python 3.12、CustomTkinter、PyInst
   - m4a：`bestaudio[ext=m4a]/bestaudio[acodec^=mp4a]/bestaudio/best`；`--extract-audio --audio-format m4a --audio-quality 0`
   - opus：`bestaudio[acodec=opus]/bestaudio/best`；`--extract-audio --audio-format opus`
   - 開封面：`--embed-thumbnail --convert-thumbnails jpg`；三種格式都要實測（含 OPUS）。執行期若失敗發生在封面抓取／轉換／嵌入，同一策略不帶封面參數重試一次，成功則標為完成，把「封面未嵌入」寫入 `status_note`，顯示在佇列卡與佇列頁完成列。下載中間檔一律寫到任務專屬暫存夾（下載夾內以任務 id 命名的隱藏子資料夾，`--paths temp:<夾>`；`-o` 須改成相對檔名並用 `--paths home:<下載夾>`，否則 `--paths` 無效）。清理規則：成功或 `remove_download()` → 刪整個暫存夾；封面重試前、下載失敗、停止但保留項目 → 刪除 `.part`／`.ytdl` 以外的檔案，保留它們供續傳。任何讓項目離開佇列的路徑（`remove_download()`、清除失敗、清除已完成、`load_queue()` 丟棄已取消或逾 24 小時的失敗項）都走同一個移除函式，依該項目的 `output_path` 與 id 刪整個暫存夾；清除失敗因此也要有存檔、通知的後端方法。不掃描刪除「無主」暫存夾（另一份免安裝程式可能共用同一下載夾），也不依檔名猜測刪除下載夾裡的其他檔案。若 F2 實測 OPUS 根本無法嵌入封面，停下來問使用者（停用 OPUS 封面開關或另找工具），不自行決定。
+    - 實作更正（`docs/rgs/design.md` 決策 D-12）：yt-dlp 只輸出到任務暫存夾，完成後由程式搬到下載夾，同名加 ` (2)`；本段的 `--paths temp:`／`home:<下載夾>` 寫法不採用。
 - 最終路徑：每次嘗試用獨立暫存檔 `--print-to-file after_move:filepath <tmp>` 以 UTF-8 讀回並去除換行，`finally` 刪除暫存檔；`_DEST_RE` 擴充三種副檔名作備援。進度階段分 `converting` 與 `embedding_cover`。
 - `DownloadItem` 加 `uploader`、`thumbnail`、`duration_str`、`audio_format`、`audio_quality_label`、`embed_thumbnail`、`status_note`（預設空字串），全部有預設值；舊佇列項依 `format_info` 維持原行為（MP3 品質 0，標籤「MP3」）。
 - `add_download()` 接受格式與封面，不再強制 mp3。`add_batch_downloads()` 不阻塞 UI：背景固定 2 個 worker 取得資訊，取得前以網址當標題；寫回前確認項目仍存在且未取消；取資訊失敗只保留網址標題，成敗由下載本身決定（下載成功後以檔名補標題）。

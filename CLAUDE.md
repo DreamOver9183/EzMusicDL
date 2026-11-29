@@ -32,6 +32,10 @@
 - yt-dlp 一律經由 `core/process_tracker.py` 啟動（呼叫當下用 `process_tracker.tracker`，不可 `from ... import tracker`），離開函式前結束仍在執行的行程再解除登記。更新用的 PowerShell 腳本**不可**納入追蹤。
 - 關閉視窗與更新退出共用 `stop_all_downloads()`：之後不啟動任何新行程、不送 UI 回呼、不 `join` worker 執行緒。
 - 背景下載的狀態轉換（完成、失敗、進度）在同一個 `queue_lock` 區塊內檢查取消並寫入。
+- yt-dlp 的輸出目錄一律是任務暫存夾（`core/task_files.py`），成功後由 `move_to_output` 搬到下載資料夾；同名加 ` (2)`，任何情況都不覆蓋或修改使用者原有的檔案。
+- 刪除任務暫存夾只透過 `task_files` 的函式。處理下載資料夾內的內容時不可用 `os.walk`、`rglob`、`shutil.rmtree`。
+- 佇列項目離開佇列一律經由 `DownloadManager._remove_items`。
+- 音訊格式定義在 `core/audio_formats.py`；網址分類與批次過濾在 `core/input_classifier.py`（純函式）。
 - 使用者可見文字一律繁體中文，只保留必要技術名詞，不使用 Emoji。
 
 ## 機密規則（不可違反）
@@ -47,6 +51,7 @@
 | 快速檢查 | `python -I -m compileall -q src main.py build.py` |
 | 完整驗證 | 快速檢查，加上 `python -m pytest tests -q` |
 | `network` 測試 | `python -m pytest tests -q -m network`（需要真實工具或外網的測試才標 `network`；預設不執行） |
+| 實際下載測試 | 設 `EZDL_ALLOW_DOWNLOAD=1` 後執行 `tests/test_network_media.py`：會從 YouTube 下載音訊，**執行前要使用者同意**；需要 repo 根目錄的 `bin/` 引擎 |
 | 安裝測試工具 | `pip install pytest`（列在 `pyproject.toml` 的 `dev` 相依） |
 | 從原始碼啟動 | `python main.py`（會連網檢查引擎，並在 repo 根目錄寫入 `data/`、`logs/`） |
 | 打包 | `python build.py --zip`，**只在 repo 以外的原始碼複本執行**（見踩坑紀錄） |
@@ -101,6 +106,15 @@
 - 更新腳本測試會真的搬移、刪除檔案 → 所有路徑須在 `tmp_path` 內並在執行前斷言；`Show-UpdaterPopup` 與 `Invoke-LaunchProcess` 預設覆寫（啟動預設直接丟例外）；假行程的 PID 不可進到真正的 `taskkill`。
 - 更新成功的情境找不到佐證檔 → 寫在更新暫存資料夾內，成功後會被腳本刪除 → 佐證檔寫在暫存資料夾之外。
 - 把腳本函式複製貼進測試再測 → 測到的是複本 → 從產生器輸出取 `# --- main ---` 之前的內容。
+- 實際下載測試全部跳過卻回報成功 → 任務 worktree 沒有 `bin/`（引擎不進版控） → 看 passed／skipped 數量，不看結束碼；在暫存複本放入引擎複本再跑。不要用 junction 指向正式的 `bin/`。
+- 安全測試被跳過，缺陷情境從未執行 → 同一測試內兩個任務 id 前 16 碼相同、前提建立失敗就 `skip` → Windows 上前提建不起來要 `fail`；驗收時用 `-rs` 逐一確認 skip 原因。
+- 新的刪檔測試在被人讀過之前就執行了 → 把「實作」和「完整驗證」串成同一個背景指令 → 實作完成後先讀測試與刪檔程式，再執行測試。
+
+### 下載輸出與暫存夾
+
+- 下載夾已有同名檔時，舊檔被改寫中繼資料，或舊檔被當成新下載回報成功（實測） → yt-dlp 發現最終檔已存在就跳過下載並對它做後處理 → 輸出到任務暫存夾，完成後自己搬移。
+- 清理暫存夾刪掉了 junction 指向的外部檔案 → Python 3.12 的 `os.walk(followlinks=False)` 只擋 symlink、不擋 junction，`rglob` 同樣可能走進去 → 用 `os.scandir` 自己遞迴，**進入之前**先檢查 reparse point 屬性。
+- 開著封面時，一般下載錯誤被當成封面錯誤（預防） → yt-dlp 在下載媒體**之前**就轉換縮圖，最後看到的後處理行不代表失敗點 → 以 `ERROR:` 行內容判斷，看到 `[download]` 行就清掉後處理記錄。
 
 ### 打包與設定
 
