@@ -1,31 +1,42 @@
 # -*- coding: utf-8 -*-
 """
-Main GUI window - Native Windows 11 Fluent Utility for Pure MP3 Music Downloading.
+Main GUI window - Native Windows 11 Fluent Dark Shell for Pure MP3 Music Downloading.
+Refactored for Milestone M7: Sidebar navigation, 4-page workspace, top banner, and bottom status bar.
 """
 
 import sys
 from tkinter import messagebox
-from typing import Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 import customtkinter as ctk
 
 from ytdlp_gui import __version__
 from ytdlp_gui.core import binary_manager
-from ytdlp_gui.core.download_manager import DownloadManager
+from ytdlp_gui.core.download_manager import DownloadManager, DownloadStatus
 from ytdlp_gui.core.settings_manager import SettingsManager
 from ytdlp_gui.core.update_checker import UpdateChecker
 from ytdlp_gui.gui.components.help_dialog import HelpDialog
 from ytdlp_gui.gui.components.music_search_view import MusicSearchView
 from ytdlp_gui.gui.components.my_music_view import MyMusicView
+from ytdlp_gui.gui.components.placeholder_views import (
+    QueuePlaceholderView,
+    SettingsPlaceholderView,
+)
+from ytdlp_gui.gui.components.sidebar_nav import SidebarNav
+from ytdlp_gui.gui.components.status_bar import StatusBar
 from ytdlp_gui.gui.icons import get_icon
 from ytdlp_gui.gui.theme import COLORS, RADIUS, apply_windows_titlebar, font
+from ytdlp_gui.gui.ui_event_bridge import UiEventBridge
+from ytdlp_gui.gui.window_geometry import compute_window_geometry, get_logical_work_area
 from ytdlp_gui.utils.logger import flush_logs, get_logger, init_logging
 from ytdlp_gui.utils.notifications import init_notifications
 from ytdlp_gui.utils.paths import get_resource_path
 
 
 class YTDLPGUIApp:
-    """Main pure-MP3 downloader window."""
+    """Main pure-MP3 downloader application shell."""
+
+    PAGE_KEYS: Tuple[str, ...] = ("parse", "queue", "library", "settings")
 
     def __init__(self, bootstrap_report: Optional[binary_manager.BootstrapReport] = None):
         init_logging()
@@ -39,15 +50,28 @@ class YTDLPGUIApp:
         self.update_checker = UpdateChecker(self.settings_manager)
         self._latest_update_info: Optional[dict] = None
         self._update_banner_dismissed = False
+        self._last_completed_count = 0
+        self.current_page = "parse"
 
         self.root = ctk.CTk()
         self.root.title("音樂下載工具")
-        self.root.geometry("1040x740")
-        self.root.minsize(880, 620)
         self.root.configure(fg_color=COLORS["bg_canvas"])
         self.root.protocol("WM_DELETE_WINDOW", self.on_closing)
 
+        # Apply geometry clamped to logical work area
+        self._apply_initial_geometry()
+
+        # Build UI layout
         self._setup_ui()
+
+        # Connect UI event bridge before starting download manager
+        self.bridge = UiEventBridge(self.root, self.download_manager, interval_ms=250)
+        self._unsub_bridge = self.bridge.subscribe(self._on_bridge_events)
+
+        # Proactively read initial counts and statuses
+        self._update_all_states()
+
+        # Window lifecycle and scheduled tasks
         self.root.bind("<FocusIn>", self._on_window_focus)
         self.root.after(0, self.download_manager.start)
         self.root.after(50, lambda: apply_windows_titlebar(self.root))
@@ -59,88 +83,48 @@ class YTDLPGUIApp:
             self.settings_manager.get("notification_enabled", True)
         )
 
-    def _setup_ui(self):
-        self.root.grid_columnconfigure(0, weight=1)
-        self.root.grid_rowconfigure(2, weight=1)
+    def _apply_initial_geometry(self) -> None:
+        scaling = 1.0
+        try:
+            scaling = ctk.ScalingTracker.get_window_scaling(self.root)
+        except Exception:
+            scaling = 1.0
+        if not scaling or scaling <= 0:
+            scaling = 1.0
 
-        # Top toolbar
-        nav_bar = ctk.CTkFrame(
-            self.root,
-            fg_color=COLORS["bg_surface"],
-            corner_radius=0,
-        )
-        nav_bar.grid(row=0, column=0, sticky="ew")
-        nav_bar.grid_columnconfigure(1, weight=1)
+        work_area = get_logical_work_area(scaling)
+        if work_area:
+            geom = compute_window_geometry(work_area[0], work_area[1])
+        else:
+            geom = compute_window_geometry(0, 0)
 
-        tabs_left = ctk.CTkFrame(nav_bar, fg_color="transparent")
-        tabs_left.grid(row=0, column=0, padx=20, pady=12, sticky="w")
+        self.root.geometry(f"{geom.width}x{geom.height}")
+        self.root.minsize(geom.min_width, geom.min_height)
 
-        self.tab_search_btn = ctk.CTkButton(
-            tabs_left,
-            text="搜尋下載",
-            image=get_icon("search", size=18, variant="accent"),
-            compound="left",
-            width=148,
-            height=44,
-            font=font(16, bold=True),
-            corner_radius=RADIUS["control"],
-            command=lambda: self._switch_tab("search"),
-        )
-        self.tab_search_btn.pack(side="left", padx=(0, 8))
+    def _setup_ui(self) -> None:
+        # Layout: Row 0 is workspace (sidebar + content), Row 1 is status bar (full width)
+        self.root.grid_columnconfigure(0, weight=0)
+        self.root.grid_columnconfigure(1, weight=1)
+        self.root.grid_rowconfigure(0, weight=1)
+        self.root.grid_rowconfigure(1, weight=0)
 
-        self.tab_library_btn = ctk.CTkButton(
-            tabs_left,
-            text="已下載音樂 (0)",
-            image=get_icon("music", size=18, variant="muted"),
-            compound="left",
-            width=184,
-            height=44,
-            font=font(16, bold=True),
-            corner_radius=RADIUS["control"],
-            command=lambda: self._switch_tab("library"),
-        )
-        self.tab_library_btn.pack(side="left")
+        # 1. Left sidebar
+        self.sidebar = SidebarNav(self.root, on_select=self.show_page)
+        self.sidebar.grid(row=0, column=0, sticky="nsew")
 
-        right_controls = ctk.CTkFrame(nav_bar, fg_color="transparent")
-        right_controls.grid(row=0, column=2, padx=20, pady=12, sticky="e")
-
-        ctk.CTkButton(
-            right_controls,
-            text="設定與修復",
-            image=get_icon("settings", size=17, variant="default"),
-            compound="left",
-            width=136,
-            height=40,
-            font=font(15, bold=True),
-            fg_color=COLORS["bg_control"],
-            hover_color=COLORS["bg_control_hover"],
-            text_color=COLORS["text_primary"],
-            border_width=1,
-            border_color=COLORS["border_input"],
-            corner_radius=RADIUS["control"],
-            command=self._open_help_dialog,
-        ).pack(side="left")
-
-        # 1px top hairline divider
-        ctk.CTkFrame(
-            self.root,
-            height=1,
-            fg_color=COLORS["border_hairline"],
-            corner_radius=0,
-        ).grid(row=1, column=0, sticky="ew")
-
-        # Main workspace
+        # 2. Main content container
         self.content_frame = ctk.CTkFrame(self.root, fg_color="transparent")
-        self.content_frame.grid(row=2, column=0, sticky="nsew", padx=20, pady=16)
+        self.content_frame.grid(row=0, column=1, sticky="nsew", padx=20, pady=16)
         self.content_frame.grid_columnconfigure(0, weight=1)
-        self.content_frame.grid_rowconfigure(1, weight=1)
+        self.content_frame.grid_rowconfigure(0, weight=0)  # Update banner
+        self.content_frame.grid_rowconfigure(1, weight=1)  # Active page view
 
-        # App update notification banner (hidden until a newer release is detected)
+        # App update banner (hidden initially)
         self.update_banner = ctk.CTkFrame(
             self.content_frame,
-            fg_color=COLORS["accent_subtle"],
+            fg_color=COLORS["brand_subtle"],
             border_width=1,
-            border_color=COLORS["accent_border"],
+            border_color=COLORS["brand_accent"],
             corner_radius=RADIUS["panel"],
         )
         self.update_banner.grid_columnconfigure(1, weight=1)
@@ -148,7 +132,7 @@ class YTDLPGUIApp:
         ctk.CTkLabel(
             self.update_banner,
             text="",
-            image=get_icon("info", size=18, variant="accent"),
+            image=get_icon("info", size=18, variant="brand"),
         ).grid(row=0, column=0, padx=(16, 10), pady=12)
 
         self.update_banner_lbl = ctk.CTkLabel(
@@ -160,42 +144,47 @@ class YTDLPGUIApp:
         )
         self.update_banner_lbl.grid(row=0, column=1, pady=12, sticky="w")
 
-        update_banner_btns = ctk.CTkFrame(self.update_banner, fg_color="transparent")
-        update_banner_btns.grid(row=0, column=2, padx=14, pady=10, sticky="e")
+        banner_buttons = ctk.CTkFrame(self.update_banner, fg_color="transparent")
+        banner_buttons.grid(row=0, column=2, padx=14, pady=10, sticky="e")
 
-        ctk.CTkButton(
-            update_banner_btns,
+        self.update_action_btn = ctk.CTkButton(
+            banner_buttons,
             text="前往更新",
-            height=38,
+            height=44,
             width=108,
             font=font(15, bold=True),
-            fg_color=COLORS["accent"],
-            hover_color=COLORS["accent_hover"],
+            fg_color=COLORS["brand_fill"],
+            hover_color=COLORS["brand_hover"],
             text_color=COLORS["accent_text"],
-            corner_radius=RADIUS["control"],
+            corner_radius=8,
             command=self._open_help_for_update,
-        ).pack(side="left", padx=(0, 8))
+        )
+        self.update_action_btn.is_primary_action = True
+        self.update_action_btn.pack(side="left", padx=(0, 8))
 
-        ctk.CTkButton(
-            update_banner_btns,
+        self.update_banner_dismiss_btn = ctk.CTkButton(
+            banner_buttons,
             text="稍後提醒",
             height=38,
             width=92,
             font=font(15),
-            fg_color=COLORS["bg_control"],
+            fg_color=COLORS["bg_elevated"],
             hover_color=COLORS["bg_control_hover"],
             text_color=COLORS["text_primary"],
             border_width=1,
             border_color=COLORS["border_input"],
-            corner_radius=RADIUS["control"],
+            corner_radius=8,
             command=self._dismiss_update_banner,
-        ).pack(side="left")
+        )
+        self.update_banner_dismiss_btn.pack(side="left")
 
+        # 3. Four page views (only one gridded at a time)
         self.library_view = MyMusicView(
             self.content_frame,
             settings_manager=self.settings_manager,
             on_count_changed=self._update_library_badge,
         )
+        self.library_view.is_legacy_view = True
 
         self.search_view = MusicSearchView(
             self.content_frame,
@@ -204,105 +193,166 @@ class YTDLPGUIApp:
             on_download_completed=self.library_view.refresh_list,
             on_open_folder=self.library_view.open_downloads_folder,
         )
+        self.search_view.is_legacy_view = True
+        self.parse_view = self.search_view
 
-        # 1px bottom hairline divider
-        ctk.CTkFrame(
+        self.queue_placeholder = QueuePlaceholderView(self.content_frame)
+
+        self.settings_placeholder = SettingsPlaceholderView(
+            self.content_frame,
+            on_open_settings=self._open_help_dialog,
+        )
+
+        # 4. Bottom status bar
+        self.status_bar = StatusBar(
             self.root,
-            height=1,
-            fg_color=COLORS["border_hairline"],
-            corner_radius=0,
-        ).grid(row=3, column=0, sticky="ew")
-
-        # Bottom status bar
-        status_bar = ctk.CTkFrame(
-            self.root,
-            fg_color=COLORS["bg_surface"],
-            corner_radius=0,
-            height=38,
+            on_cookie_click=lambda: self.show_page("settings"),
         )
-        status_bar.grid(row=4, column=0, sticky="ew")
-        status_bar.grid_columnconfigure(0, weight=1)
+        self.status_bar.grid(row=1, column=0, columnspan=2, sticky="ew")
 
-        self.status_left_lbl = ctk.CTkLabel(
-            status_bar,
-            text=f" {self._build_engine_status_text()}",
-            image=get_icon("check", size=14, variant="emerald"),
-            compound="left",
-            font=font(13),
-            text_color=COLORS["text_secondary"],
-            anchor="w",
-        )
-        self.status_left_lbl.grid(row=0, column=0, padx=20, pady=8, sticky="w")
+        # Setup convenience references for smoke tests
+        self.nav_parse = self.sidebar.nav_buttons["parse"]
+        self.nav_queue = self.sidebar.nav_buttons["queue"]
+        self.nav_library = self.sidebar.nav_buttons["library"]
+        self.nav_settings = self.sidebar.nav_buttons["settings"]
+        self.cookie_lamp = self.status_bar.cookie_lamp
+        self.open_settings_button = self.settings_placeholder.open_settings_button
+        self.dismiss_btn = self.update_banner_dismiss_btn
 
-        self.status_right_lbl = ctk.CTkLabel(
-            status_bar,
-            text=f"存檔位置：{self.settings_manager.get_output_directory()}  （MP3）",
-            font=font(13),
-            text_color=COLORS["text_secondary"],
-            anchor="e",
-        )
-        self.status_right_lbl.grid(row=0, column=1, padx=20, pady=8, sticky="e")
+        # Initial page display
+        self.show_page("parse")
 
-        self._switch_tab("search")
+    def show_page(self, key: str) -> None:
+        """Switch active view to one of the 4 primary destinations."""
+        if key not in self.PAGE_KEYS:
+            return
+        self.logger.info("[UI] 切換分頁: %s", key)
+        self.current_page = key
 
-    def _build_engine_status_text(self) -> str:
-        if self.bootstrap_report and self.bootstrap_report.ok:
-            return f"v{__version__} · 引擎驗證通過 · yt-dlp {self.bootstrap_report.ytdlp_version}"
-        st = binary_manager.get_engine_status()
-        return f"v{__version__} · 引擎就緒 · yt-dlp {st['ytdlp']}"
+        pages: Dict[str, Any] = {
+            "parse": self.search_view,
+            "queue": self.queue_placeholder,
+            "library": self.library_view,
+            "settings": self.settings_placeholder,
+        }
 
-    def _switch_tab(self, tab: str):
-        self.logger.info("[UI] 切換分頁: %s", tab)
-        if tab == "search":
-            self.library_view.grid_remove()
-            self.search_view.grid(row=1, column=0, sticky="nsew")
-            self.tab_search_btn.configure(
-                fg_color=COLORS["accent_subtle"],
-                hover_color=COLORS["accent_subtle"],
-                text_color=COLORS["text_primary"],
-                border_width=1,
-                border_color=COLORS["accent_border"],
-                image=get_icon("search", size=18, variant="accent"),
-            )
-            self.tab_library_btn.configure(
-                fg_color="transparent",
-                hover_color=COLORS["bg_control_hover"],
-                text_color=COLORS["text_secondary"],
-                border_width=0,
-                image=get_icon("music", size=18, variant="muted"),
-            )
-        else:
-            self.search_view.grid_remove()
+        for page_k, page_widget in pages.items():
+            if page_k == key:
+                page_widget.grid(row=1, column=0, sticky="nsew")
+            else:
+                page_widget.grid_remove()
+
+        self.sidebar.select(key)
+
+        if key == "library":
             self.library_view.refresh_list()
-            self.library_view.grid(row=1, column=0, sticky="nsew")
-            self.tab_library_btn.configure(
-                fg_color=COLORS["accent_subtle"],
-                hover_color=COLORS["accent_subtle"],
-                text_color=COLORS["text_primary"],
-                border_width=1,
-                border_color=COLORS["accent_border"],
-                image=get_icon("music", size=18, variant="accent"),
-            )
-            self.tab_search_btn.configure(
-                fg_color="transparent",
-                hover_color=COLORS["bg_control_hover"],
-                text_color=COLORS["text_secondary"],
-                border_width=0,
-                image=get_icon("search", size=18, variant="muted"),
-            )
+        elif key == "settings":
+            self.download_manager.refresh_cookie_status()
+            self.status_bar.set_cookie(self.download_manager.get_cookie_status())
 
-    def _update_library_badge(self, count: int):
+    def get_smoke_targets(self, page_key: str) -> Dict[str, Any]:
+        """
+        Return dictionary of named widgets that must be mapped and inside bounds
+        for layout smoke verification.
+        """
+        targets: Dict[str, Any] = {
+            "sidebar": self.sidebar,
+            "status_bar": self.status_bar,
+            "cookie_lamp": self.status_bar.cookie_lamp,
+            "nav_parse": self.sidebar.nav_buttons["parse"],
+            "nav_queue": self.sidebar.nav_buttons["queue"],
+            "nav_library": self.sidebar.nav_buttons["library"],
+            "nav_settings": self.sidebar.nav_buttons["settings"],
+        }
+        if page_key == "parse":
+            targets["parse_view"] = self.search_view
+        elif page_key == "queue":
+            targets["queue_placeholder"] = self.queue_placeholder
+        elif page_key == "library":
+            targets["library_view"] = self.library_view
+        elif page_key == "settings":
+            targets["settings_placeholder"] = self.settings_placeholder
+            targets["open_settings_button"] = self.settings_placeholder.open_settings_button
+        return targets
+
+    def _update_library_badge(self, count: int) -> None:
         try:
-            self.tab_library_btn.configure(text=f"已下載音樂 ({count})")
+            self.sidebar.set_badge("library", count)
         except Exception:
             pass
 
-    def _on_window_focus(self, event=None):
+    def _update_all_states(self) -> None:
+        """Synchronously query and refresh queue stats, cookie lamp, and engine state."""
+        try:
+            snapshot = self.download_manager.get_snapshot()
+            pending_active = sum(
+                1
+                for item in snapshot
+                if item.status in (DownloadStatus.PENDING, DownloadStatus.DOWNLOADING)
+            )
+            completed = sum(
+                1 for item in snapshot if item.status == DownloadStatus.COMPLETED
+            )
+            failed = sum(
+                1 for item in snapshot if item.status == DownloadStatus.FAILED
+            )
+
+            self.sidebar.set_badge("queue", pending_active)
+            self.queue_placeholder.update_counts(pending_active, completed, failed)
+            self._last_completed_count = completed
+
+            # Update engine status
+            if self.bootstrap_report:
+                self.status_bar.set_engine(self.bootstrap_report)
+            else:
+                self.status_bar.set_engine(binary_manager.get_engine_status())
+
+            # Update cookie lamp
+            self.status_bar.set_cookie(self.download_manager.get_cookie_status())
+        except Exception as exc:
+            self.logger.warning("初始狀態讀取失敗: %s", exc)
+
+    def _on_bridge_events(self, events: List[Tuple[str, str]]) -> None:
+        """Periodic batch handler invoked on Tk main thread via UiEventBridge."""
+        try:
+            snapshot = self.download_manager.get_snapshot()
+            pending_active = sum(
+                1
+                for item in snapshot
+                if item.status in (DownloadStatus.PENDING, DownloadStatus.DOWNLOADING)
+            )
+            completed = sum(
+                1 for item in snapshot if item.status == DownloadStatus.COMPLETED
+            )
+            failed = sum(
+                1 for item in snapshot if item.status == DownloadStatus.FAILED
+            )
+
+            self.sidebar.set_badge("queue", pending_active)
+            self.queue_placeholder.update_counts(pending_active, completed, failed)
+
+            # If completed tasks increased, refresh library so resumed songs show up
+            if completed > self._last_completed_count:
+                self.library_view.refresh_list()
+            self._last_completed_count = completed
+
+            # Check if any event is cookie_status
+            for evt, _ in events:
+                if evt == "cookie_status":
+                    self.status_bar.set_cookie(
+                        self.download_manager.get_cookie_status()
+                    )
+                    break
+        except Exception as exc:
+            self.logger.error("處理 UI 事件批次發生錯誤: %s", exc)
+
+    def _on_window_focus(self, event=None) -> None:
         if event and event.widget is self.root:
             self.search_view.check_clipboard()
             self.download_manager.refresh_cookie_status()
+            self.status_bar.set_cookie(self.download_manager.get_cookie_status())
 
-    def _open_help_dialog(self):
+    def _open_help_dialog(self) -> None:
         self.logger.info("[UI] 開啟設定與修復視窗")
         HelpDialog(
             self.root,
@@ -316,7 +366,7 @@ class YTDLPGUIApp:
             on_update_checked=self._on_manual_update_checked,
         )
 
-    def _start_background_update_check(self):
+    def _start_background_update_check(self) -> None:
         import threading
 
         def _worker():
@@ -328,39 +378,44 @@ class YTDLPGUIApp:
 
         threading.Thread(target=_worker, daemon=True).start()
 
-    def _on_background_update_checked(self, info: Optional[dict]):
-        if not info:
-            return
-        self._latest_update_info = info
-        if info.get("available") and not self._update_banner_dismissed:
-            latest = info.get("latest_version", "")
-            self.update_banner_lbl.configure(
-                text=f"發現應用程式新版本 v{latest}（目前 v{__version__}），可立即更新"
-            )
-            self.update_banner.grid(row=0, column=0, sticky="ew", pady=(0, 12))
+    def _show_update_banner(self, info: dict) -> None:
+        latest = info.get("latest_version", "")
+        self.update_banner_lbl.configure(
+            text=f"發現應用程式新版本 v{latest}（目前 v{__version__}），可立即更新"
+        )
+        self.update_banner.grid(row=0, column=0, sticky="ew", pady=(0, 12))
 
-    def _on_manual_update_checked(self, info: Optional[dict]):
+    def _on_background_update_checked(self, info: Optional[dict]) -> None:
         if not info:
             return
         self._latest_update_info = info
         if info.get("available") and not self._update_banner_dismissed:
-            latest = info.get("latest_version", "")
-            self.update_banner_lbl.configure(
-                text=f"發現應用程式新版本 v{latest}（目前 v{__version__}），可立即更新"
-            )
-            self.update_banner.grid(row=0, column=0, sticky="ew", pady=(0, 12))
-        elif not info.get("available"):
+            self._show_update_banner(info)
+
+    def _on_manual_update_checked(self, info: Optional[dict]) -> None:
+        if not info:
+            return
+        self._latest_update_info = info
+        if info.get("available"):
+            self._update_banner_dismissed = False
+            self._show_update_banner(info)
+        else:
             self.update_banner.grid_remove()
 
-    def _dismiss_update_banner(self):
+    def _dismiss_update_banner(self) -> None:
         self._update_banner_dismissed = True
         self.update_banner.grid_remove()
 
-    def _open_help_for_update(self):
+    def _open_help_for_update(self) -> None:
         self._open_help_dialog()
 
-    def _exit_for_update(self):
+    def _exit_for_update(self) -> None:
         self.logger.info("[UPDATE] 結束主程式以套用免安裝版更新")
+        if hasattr(self, "bridge") and self.bridge:
+            try:
+                self.bridge.stop()
+            except Exception:
+                pass
         try:
             self.download_manager.stop_all_downloads()
             self.settings_manager.save_settings()
@@ -374,15 +429,14 @@ class YTDLPGUIApp:
             pass
         sys.exit(0)
 
-    def _on_save_path_changed(self, new_path: str):
-        self.status_right_lbl.configure(text=f"存檔位置：{new_path}  （MP3）")
+    def _on_save_path_changed(self, new_path: str) -> None:
         self.library_view.refresh_list()
 
-    def _on_engine_repaired(self, report: binary_manager.BootstrapReport):
+    def _on_engine_repaired(self, report: binary_manager.BootstrapReport) -> None:
         self.bootstrap_report = report
-        self.status_left_lbl.configure(text=f" {self._build_engine_status_text()}")
+        self.status_bar.set_engine(report)
 
-    def _set_window_icon(self):
+    def _set_window_icon(self) -> None:
         ico_path = get_resource_path("assets/icon.ico")
         if not ico_path.exists():
             return
@@ -402,10 +456,14 @@ class YTDLPGUIApp:
         except Exception:
             pass
 
-    def on_closing(self):
+    def on_closing(self) -> None:
         try:
             active_downloads = len(
-                [item for item in self.download_manager.get_queue() if item.status.value == "downloading"]
+                [
+                    item
+                    for item in self.download_manager.get_queue()
+                    if item.status.value == "downloading"
+                ]
             )
             if active_downloads > 0:
                 confirm = messagebox.askyesno(
@@ -415,6 +473,13 @@ class YTDLPGUIApp:
                 )
                 if not confirm:
                     return
+
+            if hasattr(self, "bridge") and self.bridge:
+                try:
+                    self.bridge.stop()
+                except Exception:
+                    pass
+
             self.download_manager.stop_all_downloads()
             self.settings_manager.save_settings()
             self.root.destroy()
@@ -422,7 +487,7 @@ class YTDLPGUIApp:
             self.logger.error("關閉視窗時發生錯誤: %s", e)
             self.root.destroy()
 
-    def run(self):
+    def run(self) -> None:
         flush_logs()
         self.logger.info("進入主畫面 mainloop")
         self.root.mainloop()
