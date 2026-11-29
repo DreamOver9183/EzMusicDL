@@ -33,10 +33,7 @@ class YTDLPGUIApp:
         self.bootstrap_report = bootstrap_report
 
         self.settings_manager = SettingsManager()
-        theme_mode = self.settings_manager.get("theme_mode", "light")
-        if theme_mode not in ("light", "dark"):
-            theme_mode = "light"
-        ctk.set_appearance_mode(theme_mode)
+        ctk.set_appearance_mode("dark")
 
         self.download_manager = DownloadManager(self.settings_manager)
         self.update_checker = UpdateChecker(self.settings_manager)
@@ -50,9 +47,9 @@ class YTDLPGUIApp:
         self.root.configure(fg_color=COLORS["bg_canvas"])
         self.root.protocol("WM_DELETE_WINDOW", self.on_closing)
 
-        self._setup_ui(theme_mode)
+        self._setup_ui()
         self.root.bind("<FocusIn>", self._on_window_focus)
-        self.root.after(50, lambda: apply_windows_titlebar(self.root, theme_mode))
+        self.root.after(50, lambda: apply_windows_titlebar(self.root))
         self.root.after(200, self._set_window_icon)
         self.root.after(1500, self._start_background_update_check)
 
@@ -61,7 +58,7 @@ class YTDLPGUIApp:
             self.settings_manager.get("notification_enabled", True)
         )
 
-    def _setup_ui(self, theme_mode: str):
+    def _setup_ui(self):
         self.root.grid_columnconfigure(0, weight=1)
         self.root.grid_rowconfigure(2, weight=1)
 
@@ -105,25 +102,6 @@ class YTDLPGUIApp:
 
         right_controls = ctk.CTkFrame(nav_bar, fg_color="transparent")
         right_controls.grid(row=0, column=2, padx=20, pady=12, sticky="e")
-
-        initial_theme_label = "深色" if theme_mode == "dark" else "淺色"
-        self.theme_var = ctk.StringVar(value=initial_theme_label)
-        self.theme_selector = ctk.CTkSegmentedButton(
-            right_controls,
-            values=["淺色", "深色"],
-            variable=self.theme_var,
-            height=40,
-            font=font(15, bold=True),
-            fg_color=COLORS["bg_canvas"],
-            selected_color=COLORS["accent_subtle"],
-            selected_hover_color=COLORS["accent_subtle"],
-            unselected_color=COLORS["bg_canvas"],
-            unselected_hover_color=COLORS["bg_control_hover"],
-            text_color=COLORS["text_primary"],
-            corner_radius=RADIUS["control"],
-            command=self._on_theme_selected,
-        )
-        self.theme_selector.pack(side="left", padx=(0, 10))
 
         ctk.CTkButton(
             right_controls,
@@ -247,7 +225,7 @@ class YTDLPGUIApp:
         self.status_left_lbl = ctk.CTkLabel(
             status_bar,
             text=f" {self._build_engine_status_text()}",
-            image=get_icon("check", size=14, variant="accent"),
+            image=get_icon("check", size=14, variant="emerald"),
             compound="left",
             font=font(13),
             text_color=COLORS["text_secondary"],
@@ -321,14 +299,6 @@ class YTDLPGUIApp:
     def _on_window_focus(self, event=None):
         if event and event.widget is self.root:
             self.search_view.check_clipboard()
-
-    def _on_theme_selected(self, value: str):
-        mode = "dark" if value == "深色" else "light"
-        self.logger.info("[UI] 切換主題模式: %s", mode)
-        self.settings_manager.set("theme_mode", mode)
-        self.settings_manager.save_settings()
-        ctk.set_appearance_mode(mode)
-        apply_windows_titlebar(self.root, mode)
 
     def _open_help_dialog(self):
         self.logger.info("[UI] 開啟設定與修復視窗")

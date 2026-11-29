@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """
 Monochrome Windows Segoe Fluent Icons renderer for CustomTkinter.
-Renders 2x supersampled glyphs via Pillow into CTkImage (light/dark pairs).
+Renders 2x supersampled glyphs via Pillow into CTkImage.
 """
 
 from pathlib import Path
@@ -31,14 +31,24 @@ GLYPHS = {
     "close": "\uE711",
     "repair": "\uE90F",
     "info": "\uE946",
+    "queue": "\uE90B",
+    "batch": "\uE762",
+    "image": "\uEB9F",
+    "clear": "\uE894",
+    "open_external": "\uE8A7",
+    "filter": "\uE71C",
 }
 
-_VARIANT_COLORS: Dict[str, Tuple[str, str]] = {
+_VARIANT_COLORS: Dict[str, str] = {
     "default": COLORS["text_primary"],
     "muted": COLORS["text_secondary"],
-    "on_accent": (COLORS["accent_text"], COLORS["accent_text"]),
-    "accent": COLORS["accent"],
-    "danger": COLORS["danger"],
+    "on_accent": COLORS["accent_text"],
+    "accent": COLORS["brand_accent"],
+    "danger": COLORS["status_danger"],
+    "brand": COLORS["brand_accent"],
+    "cyan": COLORS["status_downloading"],
+    "amber": COLORS["status_converting"],
+    "emerald": COLORS["status_success"],
 }
 
 _ICON_CACHE: Dict[Tuple[str, int, str], ctk.CTkImage] = {}
@@ -105,15 +115,14 @@ def _render_glyph_image(name: str, size: int, hex_color: str) -> Image.Image:
 
 
 def get_icon(name: str, size: int = 18, variant: str = "default") -> ctk.CTkImage:
-    """Return a cached light/dark monochrome CTkImage for the named Fluent icon."""
+    """Return a cached single-rendered CTkImage for the named Fluent icon."""
     key = (name, size, variant)
     if key in _ICON_CACHE:
         return _ICON_CACHE[key]
 
-    light_hex, dark_hex = _VARIANT_COLORS.get(variant, COLORS["text_primary"])
-    light_img = _render_glyph_image(name, size, light_hex)
-    dark_img = _render_glyph_image(name, size, dark_hex)
-    ctk_img = ctk.CTkImage(light_image=light_img, dark_image=dark_img, size=(size, size))
+    hex_color = _VARIANT_COLORS.get(variant, _VARIANT_COLORS["default"])
+    img = _render_glyph_image(name, size, hex_color)
+    ctk_img = ctk.CTkImage(light_image=img, dark_image=img, size=(size, size))
     _ICON_CACHE[key] = ctk_img
     return ctk_img
 
@@ -124,20 +133,21 @@ def get_placeholder_thumb(width: int = 120, height: int = 68) -> ctk.CTkImage:
     if key in _THUMB_CACHE:
         return _THUMB_CACHE[key]
 
-    def _make(bg_hex: str, fg_hex: str) -> Image.Image:
-        img = Image.new("RGBA", (width * 2, height * 2), (0, 0, 0, 0))
-        draw = ImageDraw.Draw(img)
-        draw.rounded_rectangle((0, 0, width * 2 - 1, height * 2 - 1), radius=12, fill=bg_hex)
-        glyph_img = _render_glyph_image("music", 48, fg_hex)
-        gx = (width * 2 - 48) // 2
-        gy = (height * 2 - 48) // 2
-        img.paste(glyph_img, (gx, gy), glyph_img)
-        return img.resize((width, height), Image.Resampling.LANCZOS)
+    bg_hex = COLORS["thumb_bg"]
+    fg_hex = COLORS["text_muted"]
 
-    light_bg, dark_bg = COLORS["thumb_bg"]
+    img = Image.new("RGBA", (width * 2, height * 2), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(img)
+    draw.rounded_rectangle((0, 0, width * 2 - 1, height * 2 - 1), radius=12, fill=bg_hex)
+    glyph_img = _render_glyph_image("music", 48, fg_hex)
+    gx = (width * 2 - 48) // 2
+    gy = (height * 2 - 48) // 2
+    img.paste(glyph_img, (gx, gy), glyph_img)
+    rendered = img.resize((width, height), Image.Resampling.LANCZOS)
+
     ctk_img = ctk.CTkImage(
-        light_image=_make(light_bg, "#6B6B6B"),
-        dark_image=_make(dark_bg, "#A3A3A3"),
+        light_image=rendered,
+        dark_image=rendered,
         size=(width, height),
     )
     _THUMB_CACHE[key] = ctk_img

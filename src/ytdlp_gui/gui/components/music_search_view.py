@@ -382,7 +382,7 @@ class MusicSearchView(ctk.CTkFrame):
                 err_box,
                 text=f"錯誤代碼：{diag.code}（可至右上角「設定與修復 → 複製診斷紀錄」協助排查）",
                 font=font(12),
-                text_color=COLORS["text_secondary"],
+                text_color=COLORS["text_primary"],
                 wraplength=760,
                 anchor="w",
                 justify="left",
@@ -602,9 +602,9 @@ class MusicSearchView(ctk.CTkFrame):
             progress_bar.pack_forget()
             status_label.configure(
                 text=" 已完成",
-                image=get_icon("check", size=15, variant="accent"),
+                image=get_icon("check", size=15, variant="emerald"),
                 compound="left",
-                text_color=COLORS["accent"],
+                text_color=COLORS["status_success"],
             )
             status_label.pack(pady=(0, 6))
             open_btn.pack()

@@ -58,8 +58,7 @@ class HelpDialog(ctk.CTkToplevel):
         self.transient(parent)
         self.grab_set()
 
-        theme_mode = self.settings_manager.get("theme_mode", "light")
-        self.after(30, lambda: apply_windows_titlebar(self, theme_mode))
+        self.after(30, lambda: apply_windows_titlebar(self))
 
         self._setup_ui()
         self._refresh_status()
@@ -395,7 +394,7 @@ class HelpDialog(ctk.CTkToplevel):
             outer,
             text="",
             font=font(14, bold=True),
-            text_color=COLORS["accent"],
+            text_color=COLORS["status_success"],
             anchor="w",
         )
         self.feedback_lbl.grid(row=2, column=0, sticky="ew", pady=(6, 0))
@@ -442,12 +441,12 @@ class HelpDialog(ctk.CTkToplevel):
         msg = info.get("message") or ""
         if info.get("available"):
             if self.update_checker.is_frozen():
-                self.app_update_status_lbl.configure(text=msg, text_color=COLORS["accent"])
+                self.app_update_status_lbl.configure(text=msg, text_color=COLORS["status_success"])
                 self.apply_app_update_btn.configure(text="下載並更新", state="normal")
             else:
                 self.app_update_status_lbl.configure(
                     text=f"{msg}（目前為原始碼模式，請至發佈頁面下載免安裝版）",
-                    text_color=COLORS["accent"],
+                    text_color=COLORS["status_success"],
                 )
                 self.apply_app_update_btn.configure(text="開啟發佈頁面", state="normal")
         elif status == "no_asset" and info.get("release_url"):
@@ -548,7 +547,7 @@ class HelpDialog(ctk.CTkToplevel):
 
         self.app_update_msg_lbl.configure(
             text="正在啟動背景更新程序...",
-            text_color=COLORS["accent"],
+            text_color=COLORS["text_primary"],
         )
 
         def _apply_worker():
@@ -627,7 +626,7 @@ class HelpDialog(ctk.CTkToplevel):
         if report.ok:
             self.repair_msg_lbl.configure(
                 text=f"檢查與更新完成，yt-dlp 目前版本：{report.ytdlp_version}",
-                text_color=COLORS["accent"],
+                text_color=COLORS["status_success"],
             )
         else:
             self.repair_msg_lbl.configure(

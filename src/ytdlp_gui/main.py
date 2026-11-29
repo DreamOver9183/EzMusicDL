@@ -12,7 +12,7 @@ from typing import Callable, Optional
 
 from .core import binary_manager
 from .gui.main_window import YTDLPGUIApp
-from .gui.theme import apply_windows_titlebar
+from .gui.theme import COLORS, apply_windows_titlebar
 from .utils.logger import flush_logs, get_log_manager, log_startup_environment
 from .utils.paths import get_logs_dir, get_resource_path
 
@@ -33,13 +33,13 @@ def run_startup_bootstrap_ui() -> Optional[binary_manager.BootstrapReport]:
     root.title("音樂下載工具 - 啟動檢查")
     root.geometry("520x250")
     root.resizable(False, False)
-    root.configure(bg="#F3F3F3")
+    root.configure(bg=COLORS["bg_canvas"])
 
     root.update_idletasks()
     sw = root.winfo_screenwidth()
     sh = root.winfo_screenheight()
     root.geometry(f"520x250+{(sw - 520) // 2}+{(sh - 250) // 2}")
-    apply_windows_titlebar(root, "light")
+    apply_windows_titlebar(root)
 
     try:
         ico_path = get_resource_path("assets/icon.ico")
@@ -50,8 +50,8 @@ def run_startup_bootstrap_ui() -> Optional[binary_manager.BootstrapReport]:
 
     card = tk.Frame(
         root,
-        bg="#FFFFFF",
-        highlightbackground="#E2E2E2",
+        bg=COLORS["bg_surface"],
+        highlightbackground=COLORS["border_hairline"],
         highlightthickness=1,
     )
     card.pack(fill="both", expand=True, padx=16, pady=16)
@@ -59,16 +59,16 @@ def run_startup_bootstrap_ui() -> Optional[binary_manager.BootstrapReport]:
     tk.Label(
         card,
         text="音樂下載工具",
-        fg="#1A1A1A",
-        bg="#FFFFFF",
+        fg=COLORS["text_primary"],
+        bg=COLORS["bg_surface"],
         font=(FONT_FAMILY, 16, "bold"),
     ).pack(pady=(20, 6))
 
     stage_lbl = tk.Label(
         card,
         text="步驟 1/3：檢查環境與引擎更新",
-        fg="#0F6B4A",
-        bg="#FFFFFF",
+        fg=COLORS["text_primary"],
+        bg=COLORS["bg_surface"],
         font=(FONT_FAMILY, 12, "bold"),
     )
     stage_lbl.pack(pady=(2, 4))
@@ -76,8 +76,8 @@ def run_startup_bootstrap_ui() -> Optional[binary_manager.BootstrapReport]:
     detail_lbl = tk.Label(
         card,
         text="正在自動確認下載與轉檔元件狀態，請稍候...",
-        fg="#525252",
-        bg="#FFFFFF",
+        fg=COLORS["text_secondary"],
+        bg=COLORS["bg_surface"],
         font=(FONT_FAMILY, 10),
         wraplength=450,
         justify="center",
@@ -90,12 +90,12 @@ def run_startup_bootstrap_ui() -> Optional[binary_manager.BootstrapReport]:
     except Exception:
         pass
     style.configure(
-        "FluentGreen.Horizontal.TProgressbar",
-        troughcolor="#E2E2E2",
-        background="#0F6B4A",
-        bordercolor="#E2E2E2",
-        lightcolor="#0F6B4A",
-        darkcolor="#0F6B4A",
+        "Bootstrap.Horizontal.TProgressbar",
+        troughcolor=COLORS["border_hairline"],
+        background=COLORS["brand_fill"],
+        bordercolor=COLORS["border_hairline"],
+        lightcolor=COLORS["brand_fill"],
+        darkcolor=COLORS["brand_fill"],
         thickness=10,
     )
 
@@ -103,11 +103,11 @@ def run_startup_bootstrap_ui() -> Optional[binary_manager.BootstrapReport]:
         card,
         mode="determinate",
         length=420,
-        style="FluentGreen.Horizontal.TProgressbar",
+        style="Bootstrap.Horizontal.TProgressbar",
     )
     progress.pack(pady=(0, 14))
 
-    err_frame = tk.Frame(card, bg="#FFFFFF")
+    err_frame = tk.Frame(card, bg=COLORS["bg_surface"])
     result_holder: dict = {"report": None, "cancelled": False}
 
     def on_close():
@@ -121,8 +121,8 @@ def run_startup_bootstrap_ui() -> Optional[binary_manager.BootstrapReport]:
             w.destroy()
         err_frame.pack_forget()
         progress["value"] = 4
-        stage_lbl.config(text="步驟 1/3：檢查環境與引擎更新", fg="#0F6B4A")
-        detail_lbl.config(text="正在檢查 yt-dlp、FFmpeg 與下載資料夾...", fg="#525252")
+        stage_lbl.config(text="步驟 1/3：檢查環境與引擎更新", fg=COLORS["text_primary"])
+        detail_lbl.config(text="正在檢查 yt-dlp、FFmpeg 與下載資料夾...", fg=COLORS["text_secondary"])
 
         def _on_progress(stage_num: int, stage_title: str, detail: str, pct: int):
             def _ui():
@@ -151,22 +151,24 @@ def run_startup_bootstrap_ui() -> Optional[binary_manager.BootstrapReport]:
         result_holder["report"] = report
         if report.ok:
             progress["value"] = 100
-            stage_lbl.config(text="環境檢查與二次驗證完成", fg="#0F6B4A")
+            stage_lbl.config(text="環境檢查與二次驗證完成", fg=COLORS["status_success"])
             detail_lbl.config(
                 text=f"yt-dlp {report.ytdlp_version} · FFmpeg 就緒 · 正在開啟主視窗",
-                fg="#1A1A1A",
+                fg=COLORS["text_primary"],
             )
             root.after(300, root.destroy)
         else:
-            stage_lbl.config(text="啟動檢查未通過", fg="#B42318")
-            detail_lbl.config(text=report.error_message, fg="#B42318")
+            stage_lbl.config(text="啟動檢查未通過", fg=COLORS["danger_text"])
+            detail_lbl.config(text=report.error_message, fg=COLORS["danger_text"])
             err_frame.pack(pady=(2, 10))
             tk.Button(
                 err_frame,
                 text="重試檢查",
                 font=(FONT_FAMILY, 10, "bold"),
-                bg="#0F6B4A",
-                fg="#FFFFFF",
+                bg=COLORS["brand_fill"],
+                fg=COLORS["accent_text"],
+                activebackground=COLORS["brand_hover"],
+                activeforeground=COLORS["accent_text"],
                 relief="flat",
                 padx=14,
                 pady=6,
@@ -176,8 +178,10 @@ def run_startup_bootstrap_ui() -> Optional[binary_manager.BootstrapReport]:
                 err_frame,
                 text="開啟紀錄資料夾",
                 font=(FONT_FAMILY, 10, "bold"),
-                bg="#FFFFFF",
-                fg="#1A1A1A",
+                bg=COLORS["bg_elevated"],
+                fg=COLORS["text_primary"],
+                activebackground=COLORS["bg_control_hover"],
+                activeforeground=COLORS["text_primary"],
                 relief="solid",
                 bd=1,
                 padx=12,
@@ -188,8 +192,10 @@ def run_startup_bootstrap_ui() -> Optional[binary_manager.BootstrapReport]:
                 err_frame,
                 text="關閉",
                 font=(FONT_FAMILY, 10),
-                bg="#FFFFFF",
-                fg="#1A1A1A",
+                bg=COLORS["bg_elevated"],
+                fg=COLORS["text_primary"],
+                activebackground=COLORS["bg_control_hover"],
+                activeforeground=COLORS["text_primary"],
                 relief="solid",
                 bd=1,
                 padx=12,

@@ -100,7 +100,7 @@ class ToastNotification(ctk.CTkToplevel):
         bg_color = COLORS["danger_bg"] if is_error else COLORS["bg_surface"]
         border_color = COLORS["danger_border"] if is_error else COLORS["border_hairline"]
         icon_name = "warning" if is_error else ("check" if self.notification_type == NotificationType.SUCCESS else "info")
-        icon_variant = "danger" if is_error else ("accent" if self.notification_type == NotificationType.SUCCESS else "muted")
+        icon_variant = "danger" if is_error else ("emerald" if self.notification_type == NotificationType.SUCCESS else "muted")
 
         main_frame = ctk.CTkFrame(
             self,
@@ -133,7 +133,7 @@ class ToastNotification(ctk.CTkToplevel):
             content_frame,
             text=message,
             font=font(14),
-            text_color=COLORS["text_secondary"],
+            text_color=COLORS["text_primary"] if is_error else COLORS["text_secondary"],
             anchor="w",
             justify="left",
             wraplength=310,

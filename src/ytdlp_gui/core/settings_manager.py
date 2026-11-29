@@ -41,7 +41,8 @@ class SettingsManager:
         self.DEFAULT_SETTINGS = {
             "output_directory": str(get_default_downloads_dir()),
             "max_concurrent_downloads": 2,
-            "theme_mode": "light",
+            "default_audio_format": "mp3_320",
+            "embed_thumbnail": True,
             "proxy_enabled": False,
             "proxy_url": "",
             "cookies_enabled": True,
