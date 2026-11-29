@@ -9,6 +9,7 @@
 
 - 以歌名搜尋，或直接貼上 YouTube 單曲、混音電台、播放清單連結；也可以批次匯入多個網址（一次最多 50 首）
 - 格式可選 MP3 320k、M4A、OPUS（M4A 與 OPUS 保留原始音軌），可嵌入專輯封面
+- 「下載佇列」頁可依狀態篩選、批次重試或清除（清除不刪除已下載的檔案）
 - 右側即時佇列顯示進度，可取消、重試或開啟資料夾；存到 Windows「下載」資料夾（可在設定中更改），遇到同名檔案不覆蓋
 - 目前「我的音樂」只列出 MP3
 - 「我的音樂」頁面：列出已下載的歌曲，可直接播放或在資料夾中顯示
@@ -50,7 +51,7 @@ pip install pytest
 python -m pytest tests -q
 ```
 
-預設執行 309 個離線測試（含在暫存目錄實際執行更新用 PowerShell 腳本的情境，約需一分鐘）。需要外部工具或外網的測試標記為 `network`，以 `python -m pytest tests -q -m network` 另外執行。其中實際下載音訊的測試另需設定環境變數 `EZDL_ALLOW_DOWNLOAD=1`。介面版面可用 `python tools/ui_smoke.py` 檢查（需要 Windows 桌面）。
+預設執行 317 個離線測試（含在暫存目錄實際執行更新用 PowerShell 腳本的情境，約需一分鐘）。需要外部工具或外網的測試標記為 `network`，以 `python -m pytest tests -q -m network` 另外執行。其中實際下載音訊的測試另需設定環境變數 `EZDL_ALLOW_DOWNLOAD=1`。介面版面可用 `python tools/ui_smoke.py` 檢查（需要 Windows 桌面）。
 
 ## 使用方式
 
