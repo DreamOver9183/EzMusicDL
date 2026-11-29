@@ -28,6 +28,9 @@
 - 色票放 `gui/theme.py`，圖示放 `gui/icons.py`，錯誤分類與說明放 `utils/error_translations.py`。
 - 介面只有單一深色，不提供淺色模式。`COLORS` 的值是單一色碼字串；文字顏色與底色的組合只能用 `TEXT_PAIRS` 列出的配對，新增配對要同時過對比測試。品牌色與 `status_danger` 不當文字色（錯誤文字用 `danger_text`）。舊色鍵別名只供舊畫面使用。
 - `theme.py` 匯入時不建立任何 Tk 物件；等寬字型用 `mono_font()`。
+- 背景事件到畫面只經過 `gui/ui_event_bridge.py`：任意執行緒只放進佇列，主執行緒定時取出（每秒最多 4 次）。背景執行緒不呼叫任何 Tk 方法。
+- 主視窗四頁用 `show_page(key)` 切換；每頁在 `get_smoke_targets` 列出應顯示的具名元件，主要動作按鈕設 `is_primary_action`。尚未改版的畫面設 `is_legacy_view`。
+- 視窗尺寸一律經 `gui/window_geometry.py` 依工作區夾限。
 - 版本號單一來源是 `src/ytdlp_gui/__init__.py`；`pyproject.toml` 要一致。
 - yt-dlp 一律經由 `core/process_tracker.py` 啟動（呼叫當下用 `process_tracker.tracker`，不可 `from ... import tracker`），離開函式前結束仍在執行的行程再解除登記。更新用的 PowerShell 腳本**不可**納入追蹤。
 - 關閉視窗與更新退出共用 `stop_all_downloads()`：之後不啟動任何新行程、不送 UI 回呼、不 `join` worker 執行緒。
@@ -59,6 +62,7 @@
 | 實際下載測試 | 設 `EZDL_ALLOW_DOWNLOAD=1` 後執行 `tests/test_network_media.py`：會從 YouTube 下載音訊，**執行前要使用者同意**；需要 repo 根目錄的 `bin/` 引擎 |
 | 安裝測試工具 | `pip install pytest`（列在 `pyproject.toml` 的 `dev` 相依） |
 | 從原始碼啟動 | `python main.py`（會連網檢查引擎，並在 repo 根目錄寫入 `data/`、`logs/`） |
+| 版面檢查 | `python tools/ui_smoke.py [--screenshots <資料夾>]`：需已登入的互動桌面；自行隔離到暫存目錄、不連網。改介面後要跑 |
 | 打包 | `python build.py --zip`，**只在 repo 以外的原始碼複本執行**（見踩坑紀錄） |
 
 ## 慣例
@@ -133,5 +137,9 @@
 ### 介面
 
 - 改色票型別時圖示會跟著壞（預防） → `gui/icons.py` 直接使用 `COLORS` 的值 → `theme.py` 與 `icons.py` 在同一次變更中修改。
+- 版面檢查回報按鈕放不下文字，畫面上卻沒截斷 → `CTkButton` 沒設 `width` 時要求寬度是預設 140 → 窄容器內的按鈕設小的 `width`，用 `fill`／`sticky` 撐滿。
+- 改尺寸後第一張截圖有未重繪的白區 → 只呼叫一次 `update()` → 持續處理事件約 0.6 秒再量測與擷圖。
+- `compileall` 通過但程式一匯入就 `NameError` → 型別註記用到未匯入的名稱，編譯檢查不會發現 → 新模組要有匯入它的測試。
+- 工具結束時暫存目錄刪不掉 → 記錄檔 handler 沒關、工作目錄還在裡面 → 清理前關閉 handler 並切回原目錄。
 - 靜態掃描全過，畫面上仍有不合法的配色 → 掃描只看 `text_color` 那一行，看不到父容器的底色 → 驗收時在真實視窗走訪帶文字的元件，沿父層找出實際底色再比對 `TEXT_PAIRS`。
 - 掃描 `COLORS["鍵"]` 的測試誤報不存在的色鍵 → regex 也比對到 `_VARIANT_COLORS["鍵"]` 的尾段 → 掃描識別字的 regex 前面加 `(?<![A-Za-z0-9_])`。
