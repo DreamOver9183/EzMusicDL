@@ -200,6 +200,7 @@ def test_m8_modules_import_cleanly():
     import ytdlp_gui.gui.components.queue_panel as q_panel
     import ytdlp_gui.gui.components.batch_dialog as b_dlg
     import ytdlp_gui.gui.components.parser_workbench_view as p_view
+    import ytdlp_gui.gui.components.queue_view as q_view
 
     assert hasattr(w_ctrl, "WorkbenchController")
     assert hasattr(q_vm, "CardModel")
@@ -210,6 +211,7 @@ def test_m8_modules_import_cleanly():
     assert hasattr(b_dlg, "BatchDialog")
     assert hasattr(p_view, "ParserWorkbenchView")
     assert hasattr(p_view, "compute_preview_height")
+    assert hasattr(q_view, "QueueView")
 
     root_after = getattr(tk, "_default_root", None)
     assert root_after is root_before

@@ -11,11 +11,10 @@ import customtkinter as ctk
 from PIL import ImageOps
 
 from ytdlp_gui.core.audio_formats import DEFAULT_AUDIO_FORMAT, get_audio_format
-from ytdlp_gui.core.input_classifier import classify_youtube_input
 from ytdlp_gui.gui.components.batch_dialog import BatchDialog
 from ytdlp_gui.gui.components.queue_panel import QueuePanel
 from ytdlp_gui.gui.icons import get_icon, get_placeholder_thumb
-from ytdlp_gui.gui.theme import COLORS, RADIUS, font, mono_font
+from ytdlp_gui.gui.theme import COLORS, font, mono_font
 from ytdlp_gui.gui.workbench_controller import clipboard_prompt_candidate
 
 logger = logging.getLogger(__name__)

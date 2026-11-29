@@ -334,13 +334,21 @@ def test_workbench_outdated_results_discarded(workbench):
     """Late finishing previous sequence result does not overwrite current result."""
     ctrl, _, _, parsers, executor, _ = workbench
 
+    def custom_search(query: str):
+        parsers.search_calls.append(query)
+        if query == "query 1":
+            return ([{"id": "q1", "title": "Song 1", "url": "https://www.youtube.com/watch?v=11111111111"}], "")
+        if query == "query 2":
+            return ([{"id": "q2", "title": "Song 2", "url": "https://www.youtube.com/watch?v=22222222222"}], "")
+        return ([], "")
+
+    parsers.search = custom_search
+
     # Query 1
-    parsers.search_result = ([{"id": "q1", "title": "Song 1", "url": "https://www.youtube.com/watch?v=11111111111"}], "")
     ctrl.submit("query 1")  # seq 1
     task1 = executor.tasks.pop(0)
 
     # Query 2
-    parsers.search_result = ([{"id": "q2", "title": "Song 2", "url": "https://www.youtube.com/watch?v=22222222222"}], "")
     ctrl.submit("query 2")  # seq 2
     task2 = executor.tasks.pop(0)
 
@@ -349,11 +357,13 @@ def test_workbench_outdated_results_discarded(workbench):
     ctrl.poll()
     assert ctrl.candidates[0]["id"] == "q2"
 
-    # Now run query 1
+    # Now run query 1 (outdated seq 1 discarded)
     task1()
     ctrl.poll()
     # Still q2!
     assert ctrl.candidates[0]["id"] == "q2"
+    assert "query 1" in parsers.search_calls
+    assert "query 2" in parsers.search_calls
 
 
 def test_workbench_cancelled_error_discarded(workbench):
@@ -417,3 +427,48 @@ def test_clipboard_prompt_candidate_filter():
     # 7. YouTube playlist
     playlist_url = "https://www.youtube.com/playlist?list=PL1234567890abcdef"
     assert clipboard_prompt_candidate(playlist_url, seen) == playlist_url
+
+
+def test_default_parsers_search_and_playlist(monkeypatch: pytest.MonkeyPatch):
+    """Verify _DefaultParsers passes arguments (max_results=8, max_entries=50, timeout=30) and reads last error."""
+    from ytdlp_gui.core import ytdlp_wrapper
+    from ytdlp_gui.gui.workbench_controller import _DefaultParsers
+
+    captured_search = []
+    captured_playlist = []
+
+    def fake_search(query, max_results=8, timeout=30):
+        captured_search.append((query, max_results, timeout))
+        if query == "empty_res":
+            return []
+        return [{"id": "res_1", "title": "Track 1"}]
+
+    def fake_last_error():
+        return "模擬 YouTube 搜尋失敗"
+
+    def fake_extract_playlist(url, max_entries=50, timeout=30):
+        captured_playlist.append((url, max_entries, timeout))
+        return ytdlp_wrapper.PlaylistResult(title="Mock Playlist", entries=[{"id": "p_1"}])
+
+    monkeypatch.setattr(ytdlp_wrapper, "search_youtube", fake_search)
+    monkeypatch.setattr(ytdlp_wrapper, "get_last_error", fake_last_error)
+    monkeypatch.setattr(ytdlp_wrapper, "extract_playlist_entries", fake_extract_playlist)
+
+    parsers = _DefaultParsers()
+
+    # 1. Search with results -> error is empty string
+    results, err = parsers.search("周杰倫")
+    assert len(results) == 1
+    assert err == ""
+    assert captured_search[-1] == ("周杰倫", 8, 30)
+
+    # 2. Search with empty results -> error reads get_last_error()
+    results_empty, err_empty = parsers.search("empty_res")
+    assert results_empty == []
+    assert err_empty == "模擬 YouTube 搜尋失敗"
+    assert captured_search[-1] == ("empty_res", 8, 30)
+
+    # 3. Playlist extraction parameters
+    pl = parsers.playlist("https://www.youtube.com/playlist?list=PLtest123")
+    assert pl.title == "Mock Playlist"
+    assert captured_playlist[-1] == ("https://www.youtube.com/playlist?list=PLtest123", 50, 30)

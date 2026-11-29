@@ -30,6 +30,7 @@ def test_thumbnail_loader_worker_concurrency_capped_at_three():
     max_active = 0
     lock = threading.Lock()
     gate = threading.Event()
+    three_workers_reached = threading.Event()
 
     def fetch(url, **kwargs):
         nonlocal active, max_active
@@ -37,6 +38,8 @@ def test_thumbnail_loader_worker_concurrency_capped_at_three():
             active += 1
             if active > max_active:
                 max_active = active
+            if active == 3:
+                three_workers_reached.set()
         gate.wait(timeout=2.0)
         with lock:
             active -= 1
@@ -46,10 +49,10 @@ def test_thumbnail_loader_worker_concurrency_capped_at_three():
     for i in range(10):
         loader.request(f"slot_{i}", f"https://example.com/img_{i}.png", lambda img: None)
 
-    time.sleep(0.2)
-    gate.set()
-    time.sleep(0.3)
+    assert three_workers_reached.wait(timeout=2.0)
     assert max_active == 3
+    gate.set()
+    loader.shutdown()
 
 
 def test_thumbnail_loader_cache_fetches_once():
@@ -123,10 +126,13 @@ def test_thumbnail_loader_rapid_url_switch_discards_old_result():
 def test_thumbnail_loader_release_prevents_delivery():
     """Released slots never receive thumbnail deliveries."""
     gate = threading.Event()
+    fetch_completed = threading.Event()
 
     def fetch(url, **kwargs):
         gate.wait(timeout=2.0)
-        return _make_png_bytes()
+        res = _make_png_bytes()
+        fetch_completed.set()
+        return res
 
     loader = ThumbnailLoader(fetch=fetch)
     delivered = []
@@ -134,10 +140,20 @@ def test_thumbnail_loader_release_prevents_delivery():
     loader.release("slot_x")
 
     gate.set()
-    time.sleep(0.2)
+    assert fetch_completed.wait(timeout=2.0)
+    t0 = time.monotonic()
+    queue_ready = False
+    while time.monotonic() - t0 < 2.0:
+        if not loader._delivery_queue.empty():
+            queue_ready = True
+            break
+        time.sleep(0.01)
+    assert queue_ready, "Delivery queue should be non-empty before polling"
+    assert not loader._delivery_queue.empty()
     loader.poll()
 
     assert delivered == []
+    loader.shutdown()
 
 
 def test_thumbnail_loader_apply_exception_contained():
@@ -214,6 +230,7 @@ def test_thumbnail_loader_non_http_urls_ignored():
 def test_thumbnail_loader_shutdown_latency_and_unstarted_discard():
     """Shutdown with 50 queued items returns within 3s and cancels pending jobs."""
     block_gate = threading.Event()
+    workers_started = threading.Event()
     fetch_attempts = 0
     lock = threading.Lock()
 
@@ -221,6 +238,8 @@ def test_thumbnail_loader_shutdown_latency_and_unstarted_discard():
         nonlocal fetch_attempts
         with lock:
             fetch_attempts += 1
+            if fetch_attempts == 3:
+                workers_started.set()
         block_gate.wait(timeout=5.0)
         return _make_png_bytes()
 
@@ -228,7 +247,7 @@ def test_thumbnail_loader_shutdown_latency_and_unstarted_discard():
     for i in range(50):
         loader.request(f"slot_{i}", f"https://example.com/bulk_{i}.png", lambda img: None)
 
-    time.sleep(0.2)
+    assert workers_started.wait(timeout=2.0)
     with lock:
         assert fetch_attempts == 3
     assert loader._work_queue.qsize() > 0
@@ -240,7 +259,7 @@ def test_thumbnail_loader_shutdown_latency_and_unstarted_discard():
 
     # Unblock in-flight workers
     block_gate.set()
-    time.sleep(0.3)
+    time.sleep(0.1)
 
     with lock:
         # None of the remaining 47 queued tasks were started
@@ -264,13 +283,19 @@ def test_thumbnail_loader_logs_contain_no_proxy_password(caplog):
     with caplog.at_level(logging.DEBUG):
         loader.request("slot_secret", "https://example.com/target.png", lambda img: None)
         assert exception_fired.wait(timeout=2.0)
-        time.sleep(0.2)
+        for _ in range(50):
+            if caplog.records:
+                break
+            time.sleep(0.02)
 
     assert exception_fired.is_set()
+    assert len(caplog.records) > 0
+    assert any("RuntimeError" in record.getMessage() for record in caplog.records)
     for record in caplog.records:
         msg = record.getMessage()
         assert "s3cretPassword" not in msg
         assert "myuser" not in msg
+    loader.shutdown()
 
 
 def test_default_fetch_overall_timeout_raises_timeout_error(monkeypatch):

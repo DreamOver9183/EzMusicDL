@@ -798,6 +798,397 @@ def check_behavior_candidate_rows_visible(
     return failures
 
 
+def check_behavior_queue_filters(app: Any) -> List[Tuple[str, str, str, str]]:
+    """Behavior 1: Filter capsule counts match queue; selecting 'failed' or 'completed' filters rows."""
+    failures: List[Tuple[str, str, str, str]] = []
+    from ytdlp_gui.core.download_manager import DownloadItem, DownloadStatus
+
+    app.show_page("queue")
+    _pump_events(app.root, 0.2)
+
+    id_p = "91000000000000000000000000000001"
+    id_c = "91000000000000000000000000000002"
+    id_f = "91000000000000000000000000000003"
+    id_can = "91000000000000000000000000000004"
+
+    item_p = DownloadItem(id=id_p, status=DownloadStatus.PENDING, title="P Track", url="https://youtube.com/watch?v=p1")
+    item_c = DownloadItem(id=id_c, status=DownloadStatus.COMPLETED, title="C Track", url="https://youtube.com/watch?v=c1")
+    item_f = DownloadItem(id=id_f, status=DownloadStatus.FAILED, title="F Track", url="https://youtube.com/watch?v=f1")
+    item_can = DownloadItem(id=id_can, status=DownloadStatus.CANCELLED, title="Can Track", url="https://youtube.com/watch?v=can1")
+
+    with app.download_manager.queue_lock:
+        app.download_manager.download_queue = [item_p, item_c, item_f, item_can]
+
+    app.queue_view.set_filter("all")
+    app.queue_view.refresh(app.download_manager.get_snapshot())
+    _pump_events(app.root, 0.2)
+
+    txt_all = app.queue_view.filter_buttons["all"].cget("text")
+    txt_act = app.queue_view.filter_buttons["active"].cget("text")
+    txt_comp = app.queue_view.filter_buttons["completed"].cget("text")
+    txt_fail = app.queue_view.filter_buttons["failed"].cget("text")
+
+    if txt_all != "全部 3":
+        failures.append(("行為檢查", "queue", "filter_capsules", f"全部 膠囊文字為 '{txt_all}'，預期 '全部 3'"))
+    if txt_act != "進行中 1":
+        failures.append(("行為檢查", "queue", "filter_capsules", f"進行中 膠囊文字為 '{txt_act}'，預期 '進行中 1'"))
+    if txt_comp != "已完成 1":
+        failures.append(("行為檢查", "queue", "filter_capsules", f"已完成 膠囊文字為 '{txt_comp}'，預期 '已完成 1'"))
+    if txt_fail != "失敗 1":
+        failures.append(("行為檢查", "queue", "filter_capsules", f"失敗 膠囊文字為 '{txt_fail}'，預期 '失敗 1'"))
+
+    app.queue_view.set_filter("failed")
+    _pump_events(app.root, 0.2)
+    cards = app.queue_view.get_cards()
+    if len(cards) != 1 or cards[0].model.status_key != "failed":
+        failures.append(("行為檢查", "queue", "filter_failed", f"選取失敗後卡片數為 {len(cards)}，預期 1 張失敗卡片"))
+
+    app.queue_view.set_filter("completed")
+    _pump_events(app.root, 0.2)
+    cards = app.queue_view.get_cards()
+    if len(cards) != 1 or cards[0].model.status_key != "completed":
+        failures.append(("行為檢查", "queue", "filter_completed", f"選取已完成後卡片數為 {len(cards)}，預期 1 張已完成卡片"))
+
+    app.queue_view.set_filter("all")
+    return failures
+
+
+def check_behavior_queue_cancel_sync(app: Any) -> List[Tuple[str, str, str, str]]:
+    """Behavior 2: Canceling a row in queue page calls remove_download exactly once, row vanishes, and parse panel syncs."""
+    failures: List[Tuple[str, str, str, str]] = []
+    from ytdlp_gui.core.download_manager import DownloadItem, DownloadStatus
+
+    app.show_page("queue")
+    _pump_events(app.root, 0.2)
+
+    id_target = "92000000000000000000000000000001"
+    item = DownloadItem(
+        id=id_target,
+        status=DownloadStatus.PENDING,
+        title="Cancel In Queue Track",
+        url="https://youtube.com/watch?v=cancel92",
+    )
+    with app.download_manager.queue_lock:
+        app.download_manager.download_queue = [item]
+
+    app.queue_view.set_filter("all")
+    snapshot = app.download_manager.get_snapshot()
+    app.queue_view.refresh(snapshot)
+    app.parse_view.refresh_queue(snapshot)
+    _pump_events(app.root, 0.2)
+
+    cards = app.queue_view.get_cards()
+    if not cards:
+        failures.append(("行為檢查", "queue", "cancel", "佇列頁沒有卡片"))
+        return failures
+
+    orig_remove = app.download_manager.remove_download
+    calls: List[str] = []
+
+    def _tracking_remove(did):
+        calls.append(did)
+        return orig_remove(did)
+
+    app.download_manager.remove_download = _tracking_remove
+    try:
+        cards[0].btn_cancel.invoke()
+        _pump_events(app.root, 0.3)
+
+        if len(calls) != 1:
+            failures.append(("行為檢查", "queue", "cancel", f"remove_download 被呼叫 {len(calls)} 次，預期 1 次"))
+        elif calls[0] != id_target:
+            failures.append(("行為檢查", "queue", "cancel", f"remove_download 傳入 id={calls[0]}，預期 {id_target}"))
+
+        cur_queue_cards = [c.model.id for c in app.queue_view.get_cards()]
+        if id_target in cur_queue_cards:
+            failures.append(("行為檢查", "queue", "cancel", "卡片取消後仍存在於下載佇列頁"))
+
+        app.show_page("parse")
+        _pump_events(app.root, 0.2)
+        parse_panel_cards = [c.model.id for c in app.parse_view.queue_panel.get_cards()]
+        if id_target in parse_panel_cards:
+            failures.append(("行為檢查", "parse", "cancel", "卡片取消後切回解析頁右欄仍存在"))
+    finally:
+        app.download_manager.remove_download = orig_remove
+
+    return failures
+
+
+def check_behavior_queue_retry_all(app: Any) -> List[Tuple[str, str, str, str]]:
+    """Behavior 3: Retry all failed transitions failed rows to waiting, syncing parse right panel."""
+    failures: List[Tuple[str, str, str, str]] = []
+    from ytdlp_gui.core.download_manager import DownloadItem, DownloadStatus
+
+    app.show_page("queue")
+    _pump_events(app.root, 0.2)
+
+    id_f1 = "93000000000000000000000000000001"
+    id_f2 = "93000000000000000000000000000002"
+    f1 = DownloadItem(id=id_f1, status=DownloadStatus.FAILED, title="Retry Fail 1", url="https://youtube.com/watch?v=rf1")
+    f2 = DownloadItem(id=id_f2, status=DownloadStatus.FAILED, title="Retry Fail 2", url="https://youtube.com/watch?v=rf2")
+
+    with app.download_manager.queue_lock:
+        app.download_manager.download_queue = [f1, f2]
+
+    app.queue_view.set_filter("all")
+    snapshot = app.download_manager.get_snapshot()
+    app.queue_view.refresh(snapshot)
+    app.parse_view.refresh_queue(snapshot)
+    _pump_events(app.root, 0.2)
+
+    app.queue_view.retry_all_button.invoke()
+    _pump_events(app.root, 0.4)
+
+    queue_statuses = [c.model.status_key for c in app.queue_view.get_cards()]
+    if not queue_statuses or any(s != "waiting" for s in queue_statuses):
+        failures.append(("行為檢查", "queue", "retry_all", f"重試全部失敗後佇列卡片狀態為 {queue_statuses}，預期全為 waiting"))
+
+    app.show_page("parse")
+    _pump_events(app.root, 0.2)
+    panel_statuses = [c.model.status_key for c in app.parse_view.queue_panel.get_cards()]
+    if not panel_statuses or any(s != "waiting" for s in panel_statuses):
+        failures.append(("行為檢查", "parse", "retry_all", f"重試全部失敗後解析頁右欄狀態為 {panel_statuses}，預期全為 waiting"))
+
+    return failures
+
+
+def check_behavior_queue_clear_buttons_and_disabled(app: Any) -> List[Tuple[str, str, str, str]]:
+    """Behavior 4: Clear completed and clear failed only remove corresponding items; buttons disable at count 0."""
+    failures: List[Tuple[str, str, str, str]] = []
+    from ytdlp_gui.core.download_manager import DownloadItem, DownloadStatus
+
+    app.show_page("queue")
+    _pump_events(app.root, 0.2)
+
+    id_c = "94000000000000000000000000000001"
+    id_f = "94000000000000000000000000000002"
+    id_p = "94000000000000000000000000000003"
+
+    c_item = DownloadItem(id=id_c, status=DownloadStatus.COMPLETED, title="Completed Item", url="https://youtube.com/watch?v=c94")
+    f_item = DownloadItem(id=id_f, status=DownloadStatus.FAILED, title="Failed Item", url="https://youtube.com/watch?v=f94")
+    p_item = DownloadItem(id=id_p, status=DownloadStatus.PENDING, title="Pending Item", url="https://youtube.com/watch?v=p94")
+
+    with app.download_manager.queue_lock:
+        app.download_manager.download_queue = [c_item, f_item, p_item]
+
+    app.queue_view.set_filter("all")
+    app.queue_view.refresh(app.download_manager.get_snapshot())
+    _pump_events(app.root, 0.2)
+
+    if app.queue_view.clear_completed_button.cget("state") != "normal":
+        failures.append(("行為檢查", "queue", "clear_completed", "有完成項目時清除已完成按鈕未啟用"))
+    if app.queue_view.clear_failed_button.cget("state") != "normal":
+        failures.append(("行為檢查", "queue", "clear_failed", "有失敗項目時清除失敗按鈕未啟用"))
+
+    app.queue_view.clear_completed_button.invoke()
+    _pump_events(app.root, 0.3)
+
+    rem_ids = [c.model.id for c in app.queue_view.get_cards()]
+    if id_c in rem_ids:
+        failures.append(("行為檢查", "queue", "clear_completed", "清除已完成後完成項仍存在"))
+    if id_f not in rem_ids or id_p not in rem_ids:
+        failures.append(("行為檢查", "queue", "clear_completed", "清除已完成誤移除了失敗或等待中的項目"))
+    if app.queue_view.clear_completed_button.cget("state") != "disabled":
+        failures.append(("行為檢查", "queue", "clear_completed", "完成項為 0 時清除已完成按鈕未停用"))
+
+    app.queue_view.clear_failed_button.invoke()
+    _pump_events(app.root, 0.3)
+
+    rem_ids2 = [c.model.id for c in app.queue_view.get_cards()]
+    if id_f in rem_ids2:
+        failures.append(("行為檢查", "queue", "clear_failed", "清除失敗後失敗項仍存在"))
+    if id_p not in rem_ids2:
+        failures.append(("行為檢查", "queue", "clear_failed", "清除失敗誤移除了等待中的項目"))
+    if app.queue_view.clear_failed_button.cget("state") != "disabled":
+        failures.append(("行為檢查", "queue", "clear_failed", "失敗項為 0 時清除失敗按鈕未停用"))
+    if app.queue_view.retry_all_button.cget("state") != "disabled":
+        failures.append(("行為檢查", "queue", "retry_all", "失敗項為 0 時重試全部按鈕未停用"))
+
+    return failures
+
+
+def check_behavior_queue_detailed_card_display(
+    app: Any, downloads_dir: Optional[Path] = None
+) -> List[Tuple[str, str, str, str]]:
+    """Behavior 5: Completed row displays note when present and hides it when absent; failed row displays code and error without click."""
+    failures: List[Tuple[str, str, str, str]] = []
+    from ytdlp_gui.core.download_manager import DownloadItem, DownloadStatus
+    import customtkinter as ctk
+
+    if downloads_dir is None:
+        import ytdlp_gui.utils.paths as paths_mod
+        downloads_dir = paths_mod.get_default_downloads_dir()
+
+    app.show_page("queue")
+    _pump_events(app.root, 0.2)
+
+    id_c_note = "95000000000000000000000000000001"
+    id_c_plain = "95000000000000000000000000000002"
+    id_fail = "95000000000000000000000000000003"
+
+    song1_path = str(downloads_dir / "song1.mp3")
+    song2_path = str(downloads_dir / "song2.mp3")
+
+    item_c_note = DownloadItem(
+        id=id_c_note,
+        status=DownloadStatus.COMPLETED,
+        title="Completed With Note",
+        url="https://youtube.com/watch?v=c951",
+        status_note="封面未嵌入",
+        file_size="12.3 MB",
+        saved_filepath=song1_path,
+        output_path=song1_path,
+    )
+    item_c_plain = DownloadItem(
+        id=id_c_plain,
+        status=DownloadStatus.COMPLETED,
+        title="Completed Plain",
+        url="https://youtube.com/watch?v=c952",
+        status_note="",
+        file_size="8.1 MB",
+        saved_filepath=song2_path,
+        output_path=song2_path,
+    )
+    item_fail = DownloadItem(
+        id=id_fail,
+        status=DownloadStatus.FAILED,
+        title="Failed Track Detailed",
+        url="https://youtube.com/watch?v=f953",
+        error_code="ERR_CUSTOM_TEST",
+        error_message="測試錯誤說明訊息與建議措施",
+    )
+
+    with app.download_manager.queue_lock:
+        app.download_manager.download_queue = [item_c_note, item_c_plain, item_fail]
+
+    app.queue_view.set_filter("all")
+    app.queue_view.refresh(app.download_manager.get_snapshot())
+    _pump_events(app.root, 0.2)
+
+    cards_by_id = {c.model.id: c for c in app.queue_view.get_cards()}
+
+    card1 = cards_by_id.get(id_c_note)
+    if not card1 or not card1.note_label.winfo_manager() or card1.note_label.cget("text") != "封面未嵌入":
+        failures.append(("行為檢查", "queue", "detailed_card", "有 status_note 的完成列未顯示「封面未嵌入」"))
+
+    card2 = cards_by_id.get(id_c_plain)
+    if not card2 or card2.note_label.winfo_manager():
+        failures.append(("行為檢查", "queue", "detailed_card", "無 status_note 的完成列仍顯示了 note_label"))
+
+    card3 = cards_by_id.get(id_fail)
+    if not card3:
+        failures.append(("行為檢查", "queue", "detailed_card", "失敗卡片不存在"))
+    else:
+        if not hasattr(card3, "detailed_frame") or not card3.detailed_frame.winfo_manager():
+            failures.append(("行為檢查", "queue", "detailed_card", "失敗列詳細區未預設展開顯示"))
+        else:
+            line1_txt = card3.detail_line1_lbl.cget("text")
+            line2_txt = card3.detail_line2_lbl.cget("text")
+            if "ERR_CUSTOM_TEST" not in line1_txt:
+                failures.append(("行為檢查", "queue", "detailed_card", f"失敗列未顯示錯誤代碼: {line1_txt}"))
+            if "測試錯誤說明訊息" not in line2_txt:
+                failures.append(("行為檢查", "queue", "detailed_card", f"失敗列未顯示完整說明: {line2_txt}"))
+
+    # Check heights: completed <= 145, failed <= 180 (logical pixels)
+    for c_card, c_name in [(card1, "完成列(含註記)"), (card2, "完成列(一般)")]:
+        if c_card:
+            scaling = ctk.ScalingTracker.get_widget_scaling(c_card) or 1.0
+            log_h = c_card.winfo_height() / scaling
+            if log_h > 145:
+                failures.append(("行為檢查", "queue", "detailed_card_height", f"{c_name}高度 {log_h:.1f} 超過上限 145"))
+
+    if card3:
+        scaling = ctk.ScalingTracker.get_widget_scaling(card3) or 1.0
+        log_h = card3.winfo_height() / scaling
+        if log_h > 180:
+            failures.append(("行為檢查", "queue", "detailed_card_height", f"失敗列高度 {log_h:.1f} 超過上限 180"))
+
+    return failures
+
+
+def check_behavior_queue_hidden_throttling(app: Any) -> List[Tuple[str, str, str, str]]:
+    """Behavior 6: QueueView does not increment render_count when hidden; updates to latest when shown."""
+    failures: List[Tuple[str, str, str, str]] = []
+    from ytdlp_gui.core.download_manager import DownloadItem, DownloadStatus
+
+    app.show_page("parse")
+    _pump_events(app.root, 0.2)
+
+    before_count = app.queue_view.render_count
+
+    app._on_bridge_events([("progress", "any_id")])
+    _pump_events(app.root, 0.2)
+
+    if app.queue_view.render_count != before_count:
+        failures.append((
+            "行為檢查",
+            "queue",
+            "render_count",
+            f"佇列頁不可見時收到事件仍增加了 render_count ({before_count} -> {app.queue_view.render_count})",
+        ))
+
+    new_id = "96000000000000000000000000000001"
+    item = DownloadItem(id=new_id, status=DownloadStatus.PENDING, title="Hidden Test Track", url="https://youtube.com/watch?v=h96")
+    with app.download_manager.queue_lock:
+        app.download_manager.download_queue.append(item)
+
+    app.show_page("queue")
+    _pump_events(app.root, 0.2)
+
+    if app.queue_view.render_count <= before_count:
+        failures.append((
+            "行為檢查",
+            "queue",
+            "render_count",
+            f"切換至佇列頁後 render_count 未增加 ({before_count} -> {app.queue_view.render_count})",
+        ))
+
+    card_ids = [c.model.id for c in app.queue_view.get_cards()]
+    if new_id not in card_ids:
+        failures.append(("行為檢查", "queue", "hidden_refresh", "切換回佇列頁後內容未反映最新 snapshot"))
+
+    return failures
+
+
+def check_behavior_queue_preserves_files(app: Any, downloads_dir: Path) -> List[Tuple[str, str, str, str]]:
+    """Behavior 7: Clear completed and retry do not delete completed downloaded output files."""
+    failures: List[Tuple[str, str, str, str]] = []
+    from ytdlp_gui.core.download_manager import DownloadItem, DownloadStatus
+
+    app.show_page("queue")
+    _pump_events(app.root, 0.2)
+
+    fake_file = downloads_dir / "keep_me_safe.mp3"
+    fake_file.write_bytes(b"IMPORTANT_AUDIO_DATA")
+
+    id_safe = "97000000000000000000000000000001"
+    safe_item = DownloadItem(
+        id=id_safe,
+        status=DownloadStatus.COMPLETED,
+        title="Safe Download Track",
+        url="https://youtube.com/watch?v=safe97",
+        saved_filepath=str(fake_file),
+        output_path=str(fake_file),
+    )
+
+    with app.download_manager.queue_lock:
+        app.download_manager.download_queue = [safe_item]
+
+    app.queue_view.set_filter("all")
+    app.queue_view.refresh(app.download_manager.get_snapshot())
+    _pump_events(app.root, 0.2)
+
+    app.queue_view.clear_completed_button.invoke()
+    _pump_events(app.root, 0.3)
+
+    if not fake_file.exists():
+        failures.append(("行為檢查", "queue", "preserve_files", "清除已完成時誤刪了已下載檔案"))
+    elif fake_file.read_bytes() != b"IMPORTANT_AUDIO_DATA":
+        failures.append(("行為檢查", "queue", "preserve_files", "清除已完成時修改了檔案內容"))
+
+    return failures
+
+
 def run_smoke_tests(screenshots_dir: Optional[Path] = None) -> int:
     """Execute full offline smoke verification suite."""
     _start_watchdog(90)
@@ -883,6 +1274,14 @@ def run_smoke_tests(screenshots_dir: Optional[Path] = None) -> int:
 
         from ytdlp_gui.core.download_manager import DownloadManager
         DownloadManager.start = lambda self: None
+        DownloadManager._process_queue = lambda self: None
+        worker_call_count = 0
+
+        def _mock_download_worker(self, item):
+            nonlocal worker_call_count
+            worker_call_count += 1
+
+        DownloadManager._download_worker = _mock_download_worker
 
         from ytdlp_gui.gui.thumbnail_loader import ThumbnailLoader
 
@@ -1037,6 +1436,19 @@ def run_smoke_tests(screenshots_dir: Optional[Path] = None) -> int:
                         )
                         if not ok_b:
                             failures.append((dim_key, page, target_name, f"卡片不在捲動區可視範圍內: {b_reason}"))
+                    elif target_name.startswith("queue_row_"):
+                        scroll_container = app.queue_view.queue_list
+                        sc_w = scroll_container.winfo_width()
+                        sc_h = scroll_container.winfo_height()
+                        cx = widget.winfo_rootx() - scroll_container.winfo_rootx()
+                        cy = widget.winfo_rooty() - scroll_container.winfo_rooty()
+                        cw = widget.winfo_width()
+                        ch = widget.winfo_height()
+                        ok_b, b_reason = check_widget_in_bounds(
+                            cx, cy, cx + cw, cy + ch, sc_w, sc_h
+                        )
+                        if not ok_b:
+                            failures.append((dim_key, page, target_name, f"佇列列不在捲動區可視範圍內: {b_reason}"))
                     else:
                         wx = widget.winfo_rootx() - app.root.winfo_rootx()
                         wy = widget.winfo_rooty() - app.root.winfo_rooty()
@@ -1167,6 +1579,51 @@ def run_smoke_tests(screenshots_dir: Optional[Path] = None) -> int:
                                 f"5 筆候選時完整位於清單可視範圍內的列僅 {fully_visible_rows} 列，預期至少 3 列",
                             ))
 
+                if page == "queue":
+                    cards = app.queue_view.get_cards()
+                    if cards:
+                        total_checks += 1
+                        if app.queue_view.empty_label.winfo_manager() != "":
+                            failures.append((dim_key, page, "empty_label", "有卡片時空佇列說明仍顯示"))
+
+                    for idx, card in enumerate(cards, start=1):
+                        card_scaling = ctk.ScalingTracker.get_widget_scaling(card) or 1.0
+                        card_log_h = card.winfo_height() / card_scaling
+                        if card.model.status_key == "completed":
+                            total_checks += 1
+                            if card_log_h > 145:
+                                failures.append((
+                                    dim_key,
+                                    page,
+                                    f"queue_card_{card.model.id}",
+                                    f"完成列高度 {card_log_h:.1f} 超過上限 145 (內容: {card.model.title})",
+                                ))
+                        elif card.model.status_key == "failed":
+                            total_checks += 1
+                            if card_log_h > 180:
+                                failures.append((
+                                    dim_key,
+                                    page,
+                                    f"queue_card_{card.model.id}",
+                                    f"失敗列高度 {card_log_h:.1f} 超過上限 180 (內容: {card.model.title})",
+                                ))
+
+                    if target_w == 1200 and target_h == 760 and len(cards) >= 3:
+                        sc = app.queue_view.queue_list
+                        sc_top = sc.winfo_rooty()
+                        sc_bottom = sc_top + sc.winfo_height()
+                        for idx, card in enumerate(cards[:3], start=1):
+                            total_checks += 1
+                            c_top = card.winfo_rooty()
+                            c_bottom = c_top + card.winfo_height()
+                            if not (c_top >= sc_top - 2 and c_bottom <= sc_bottom + 2):
+                                failures.append((
+                                    dim_key,
+                                    page,
+                                    f"queue_row_{idx}",
+                                    f"1200x760 下前三列未完整可見 (第 {idx} 列 頂 {c_top}, 底 {c_bottom}, 捲動區 [{sc_top}, {sc_bottom}])",
+                                ))
+
         # 6. Behavior checks
         # Behavior Check 1: Update banner notification and dismiss
         total_checks += 1
@@ -1266,6 +1723,54 @@ def run_smoke_tests(screenshots_dir: Optional[Path] = None) -> int:
         total_checks += 2
         m8_f_rows = check_behavior_candidate_rows_visible(app, fake_5_candidates)
         failures.extend(m8_f_rows)
+
+        # M9 Behavior Check 1: Filter capsules counts and filtering
+        total_checks += 1
+        m9_f1 = check_behavior_queue_filters(app)
+        failures.extend(m9_f1)
+
+        # M9 Behavior Check 2: Queue cancel calls remove_download once and syncs
+        total_checks += 1
+        m9_f2 = check_behavior_queue_cancel_sync(app)
+        failures.extend(m9_f2)
+
+        # M9 Behavior Check 3: Retry all failed syncs waiting state
+        total_checks += 1
+        m9_f3 = check_behavior_queue_retry_all(app)
+        failures.extend(m9_f3)
+
+        # M9 Behavior Check 4: Clear completed and clear failed with button disabling
+        total_checks += 1
+        m9_f4 = check_behavior_queue_clear_buttons_and_disabled(app)
+        failures.extend(m9_f4)
+
+        # M9 Behavior Check 5: Detailed card display for completed and failed
+        total_checks += 1
+        m9_f5 = check_behavior_queue_detailed_card_display(app, fake_downloads)
+        failures.extend(m9_f5)
+
+        # M9 Behavior Check 6: Hidden queue view throttles render_count
+        total_checks += 1
+        m9_f6 = check_behavior_queue_hidden_throttling(app)
+        failures.extend(m9_f6)
+
+        # M9 Behavior Check 7: Clear and retry preserve output files
+        total_checks += 1
+        m9_f7 = check_behavior_queue_preserves_files(app, fake_downloads)
+        failures.extend(m9_f7)
+
+        # Download worker check: assert 0 workers were started during smoke checks
+        total_checks += 1
+        if worker_call_count != 0:
+            failures.append(
+                (
+                    "行為檢查",
+                    "全域",
+                    "download_worker",
+                    f"檢查期間有下載 worker 被啟動: {worker_call_count} 次，預期為 0",
+                )
+            )
+        assert worker_call_count == 0, f"檢查期間有下載 worker 被啟動: {worker_call_count} 次，預期為 0"
 
         try:
             app.root.destroy()

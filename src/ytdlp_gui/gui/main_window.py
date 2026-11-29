@@ -18,10 +18,8 @@ from ytdlp_gui.core.update_checker import UpdateChecker
 from ytdlp_gui.gui.components.help_dialog import HelpDialog
 from ytdlp_gui.gui.components.my_music_view import MyMusicView
 from ytdlp_gui.gui.components.parser_workbench_view import ParserWorkbenchView
-from ytdlp_gui.gui.components.placeholder_views import (
-    QueuePlaceholderView,
-    SettingsPlaceholderView,
-)
+from ytdlp_gui.gui.components.placeholder_views import SettingsPlaceholderView
+from ytdlp_gui.gui.components.queue_view import QueueView
 from ytdlp_gui.gui.components.sidebar_nav import SidebarNav
 from ytdlp_gui.gui.components.status_bar import StatusBar
 from ytdlp_gui.gui.icons import get_icon
@@ -205,7 +203,12 @@ class YTDLPGUIApp:
             on_show_queue_page=lambda: self.show_page("queue"),
         )
 
-        self.queue_placeholder = QueuePlaceholderView(self.content_frame)
+        self.queue_view = QueueView(
+            self.content_frame,
+            download_manager=self.download_manager,
+            thumbnail_loader=self.thumbnail_loader,
+            on_go_to_parse=lambda: self.show_page("parse"),
+        )
 
         self.settings_placeholder = SettingsPlaceholderView(
             self.content_frame,
@@ -240,7 +243,7 @@ class YTDLPGUIApp:
 
         pages: Dict[str, Any] = {
             "parse": self.parse_view,
-            "queue": self.queue_placeholder,
+            "queue": self.queue_view,
             "library": self.library_view,
             "settings": self.settings_placeholder,
         }
@@ -253,7 +256,13 @@ class YTDLPGUIApp:
 
         self.sidebar.select(key)
 
-        if key == "library":
+        if key == "queue":
+            snapshot = self.download_manager.get_snapshot()
+            self.queue_view.refresh(snapshot)
+        elif key == "parse":
+            snapshot = self.download_manager.get_snapshot()
+            self.parse_view.refresh_queue(snapshot)
+        elif key == "library":
             self.library_view.refresh_list()
         elif key == "settings":
             self.download_manager.refresh_cookie_status()
@@ -276,7 +285,7 @@ class YTDLPGUIApp:
         if page_key == "parse":
             targets.update(self.parse_view.get_smoke_targets())
         elif page_key == "queue":
-            targets["queue_placeholder"] = self.queue_placeholder
+            targets.update(self.queue_view.get_smoke_targets())
         elif page_key == "library":
             targets["library_view"] = self.library_view
         elif page_key == "settings":
@@ -314,11 +323,11 @@ class YTDLPGUIApp:
             )
 
             self.sidebar.set_badge("queue", pending_active)
-            self.queue_placeholder.update_counts(pending_active, completed, failed)
             self._last_completed_count = completed
 
-            # Update live queue panel in parse workbench
+            # Update live queue panel in parse workbench and full queue view
             self.parse_view.refresh_queue(snapshot)
+            self.queue_view.refresh(snapshot)
 
             # Update engine status
             if self.bootstrap_report:
@@ -348,10 +357,14 @@ class YTDLPGUIApp:
             )
 
             self.sidebar.set_badge("queue", pending_active)
-            self.queue_placeholder.update_counts(pending_active, completed, failed)
 
-            # Update live queue panel in parse workbench (at most once per batch)
-            self.parse_view.refresh_queue(snapshot)
+            # Update live queue panel in parse workbench when parse page is visible
+            if self.current_page == "parse":
+                self.parse_view.refresh_queue(snapshot)
+
+            # Update full queue view only when queue page is visible
+            if self.current_page == "queue":
+                self.queue_view.refresh(snapshot)
 
             # If completed tasks increased, refresh library so resumed songs show up
             if completed > self._last_completed_count:
@@ -451,6 +464,10 @@ class YTDLPGUIApp:
         except Exception:
             pass
         try:
+            self.queue_view.destroy()
+        except Exception:
+            pass
+        try:
             self.download_manager.stop_all_downloads()
             self.settings_manager.save_settings()
         except Exception as e:
@@ -524,6 +541,10 @@ class YTDLPGUIApp:
                 pass
             try:
                 self.parse_view.shutdown()
+            except Exception:
+                pass
+            try:
+                self.queue_view.destroy()
             except Exception:
                 pass
 

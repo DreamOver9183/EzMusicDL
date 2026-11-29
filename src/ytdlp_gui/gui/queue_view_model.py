@@ -5,9 +5,24 @@ Calculates card states, labels, progress percentages, ordering, and incremental 
 """
 
 from dataclasses import dataclass
-from typing import Any, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from ytdlp_gui.core.download_manager import DownloadStatus
+
+QUEUE_FILTERS = ("all", "active", "completed", "failed")
+QUEUE_FILTER_LABELS: Dict[str, str] = {
+    "all": "全部",
+    "active": "進行中",
+    "completed": "已完成",
+    "failed": "失敗",
+}
+
+_EMPTY_MESSAGES: Dict[str, str] = {
+    "all": "目前沒有下載任務",
+    "active": "目前沒有進行中的下載",
+    "completed": "目前沒有已完成的項目",
+    "failed": "目前沒有失敗的項目",
+}
 
 
 @dataclass(frozen=True)
@@ -137,25 +152,24 @@ def order_for_live_panel(items: List[Any]) -> List[Any]:
     completed = []
 
     for item in items:
-        status_obj = getattr(item, "status", None)
-        status_val = status_obj.value if hasattr(status_obj, "value") else str(status_obj or "")
-        if status_val == "downloading" or status_val == DownloadStatus.DOWNLOADING.value:
+        status_val = _get_item_status(item)
+        if status_val in ("downloading", DownloadStatus.DOWNLOADING.value):
             downloading.append(item)
-        elif status_val == "pending" or status_val == DownloadStatus.PENDING.value:
+        elif status_val in ("pending", DownloadStatus.PENDING.value):
             waiting.append(item)
-        elif status_val == "failed" or status_val == DownloadStatus.FAILED.value:
+        elif status_val in ("failed", DownloadStatus.FAILED.value):
             failed.append(item)
-        elif status_val == "completed" or status_val == DownloadStatus.COMPLETED.value:
+        elif status_val in ("completed", DownloadStatus.COMPLETED.value):
             completed.append(item)
 
     failed_sorted = sorted(
         failed,
-        key=lambda it: getattr(it, "created_at", 0.0) or 0.0,
+        key=lambda it: getattr(it, "created_at", 0) or 0,
         reverse=True,
     )
     completed_sorted = sorted(
         completed,
-        key=lambda it: getattr(it, "completed_at", None) or getattr(it, "created_at", 0.0) or 0.0,
+        key=lambda it: getattr(it, "completed_at", None) or getattr(it, "created_at", 0) or 0,
         reverse=True,
     )
     return downloading + waiting + failed_sorted + completed_sorted
@@ -176,6 +190,95 @@ def summarize(items: List[Any]) -> Tuple[int, int]:
             if status_val in ("downloading", DownloadStatus.DOWNLOADING.value, "pending", DownloadStatus.PENDING.value):
                 active += 1
     return active, total
+
+
+def _get_item_status(item: Any) -> str:
+    status_obj = getattr(item, "status", None)
+    if status_obj is not None:
+        return status_obj.value if hasattr(status_obj, "value") else str(status_obj or "")
+    status_key = getattr(item, "status_key", None)
+    if status_key is not None:
+        if status_key in ("waiting", "pending"):
+            return "pending"
+        elif status_key in ("downloading", "converting", "embedding_cover"):
+            return "downloading"
+        return str(status_key)
+    return ""
+
+
+def filter_counts(items: List[Any]) -> Dict[str, int]:
+    """
+    Calculate item counts for each filter category:
+    all = non-cancelled items; active = downloading + waiting.
+    """
+    counts = {"all": 0, "active": 0, "completed": 0, "failed": 0}
+    for item in items:
+        status_val = _get_item_status(item)
+        if status_val in ("cancelled", DownloadStatus.CANCELLED.value):
+            continue
+        counts["all"] += 1
+        if status_val in ("downloading", DownloadStatus.DOWNLOADING.value, "pending", DownloadStatus.PENDING.value):
+            counts["active"] += 1
+        elif status_val in ("completed", DownloadStatus.COMPLETED.value):
+            counts["completed"] += 1
+        elif status_val in ("failed", DownloadStatus.FAILED.value):
+            counts["failed"] += 1
+    return counts
+
+
+def filter_items(items: List[Any], key: str) -> List[Any]:
+    """
+    Sort items via order_for_live_panel first, then filter by category key.
+    Unknown keys fall back to 'all'.
+    """
+    ordered = order_for_live_panel(items)
+    if key == "active":
+        return [
+            it for it in ordered
+            if _get_item_status(it) in (
+                "downloading", DownloadStatus.DOWNLOADING.value, "pending", DownloadStatus.PENDING.value
+            )
+        ]
+    elif key == "completed":
+        return [
+            it for it in ordered
+            if _get_item_status(it) in ("completed", DownloadStatus.COMPLETED.value)
+        ]
+    elif key == "failed":
+        return [
+            it for it in ordered
+            if _get_item_status(it) in ("failed", DownloadStatus.FAILED.value)
+        ]
+    # "all" or unknown
+    return ordered
+
+
+def row_detail_text(model: Any) -> Tuple[str, str]:
+    """
+    Return (line1, line2) detail text tuple for a card model:
+    - completed: line1 = full output path (saved_filepath or output_path), line2 = file size
+    - failed: line1 = '錯誤代碼 <code>' (or UNKNOWN_ERROR), line2 = error_message (or error_title)
+    - others: ('', '')
+    """
+    status_k = getattr(model, "status_key", None)
+    if status_k is None:
+        st = getattr(model, "status", None)
+        status_k = st.value if hasattr(st, "value") else str(st or "")
+    if status_k == "completed":
+        line1 = getattr(model, "saved_filepath", "") or getattr(model, "output_path", "") or ""
+        line2 = getattr(model, "file_size", "") or ""
+        return line1, line2
+    elif status_k == "failed":
+        code = getattr(model, "error_code", "") or "UNKNOWN_ERROR"
+        line1 = f"錯誤代碼 {code}"
+        line2 = getattr(model, "error_message", "") or getattr(model, "error_title", "") or ""
+        return line1, line2
+    return "", ""
+
+
+def empty_message(filter_key: str) -> str:
+    """Return descriptive empty queue text for the given filter category."""
+    return _EMPTY_MESSAGES.get(filter_key, _EMPTY_MESSAGES["all"])
 
 
 def plan_card_updates(

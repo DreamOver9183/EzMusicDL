@@ -671,8 +671,7 @@ class DownloadManager:
                 if not download_item.thumbnail:
                     download_item.thumbnail = ytdlp_wrapper._pick_thumbnail(info)
                 if not download_item.duration_str:
-                    dur = info.get("duration")
-                    download_item.duration_str = info.get("duration_string") or ytdlp_wrapper._format_duration(dur)
+                    download_item.duration_str = ytdlp_wrapper.format_duration_text(info)
             else:
                 download_item.title = "未命名歌曲"
         except Exception as e:

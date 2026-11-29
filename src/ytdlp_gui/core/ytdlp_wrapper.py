@@ -6,6 +6,7 @@ with rich structured logging and warning/error preservation.
 
 import json
 import logging
+import math
 import os
 import platform
 import re
@@ -15,7 +16,7 @@ import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 
 from ytdlp_gui.utils.error_translations import analyze_error
 
@@ -124,18 +125,38 @@ def _extract_primary_error(stderr_lines: List[str], fallback: str = "") -> str:
     return (fallback or "").strip()[:1500]
 
 
-def _format_duration(seconds: Optional[float]) -> str:
-    if not seconds:
+def _format_duration(seconds: Optional[Union[float, int, str]]) -> str:
+    if seconds is None:
         return "未知長度"
     try:
-        total = int(float(seconds))
-    except (TypeError, ValueError):
+        val = float(seconds)
+        if not math.isfinite(val) or val <= 0:
+            return "未知長度"
+        total = int(val)
+        if total <= 0:
+            return "未知長度"
+    except (TypeError, ValueError, OverflowError):
         return "未知長度"
     mins, secs = divmod(total, 60)
     hours, mins = divmod(mins, 60)
     if hours > 0:
         return f"{hours}:{mins:02d}:{secs:02d}"
     return f"{mins:02d}:{secs:02d}"
+
+
+def format_duration_text(entry: Optional[dict]) -> str:
+    """Format duration string: use duration_string directly if it contains ':',
+    otherwise format duration seconds (or numeric duration_string)."""
+    if not isinstance(entry, dict):
+        return "未知長度"
+    dur_str = str(entry.get("duration_string") or "").strip()
+    if ":" in dur_str:
+        return dur_str
+
+    dur = entry.get("duration")
+    if (dur is None or dur == "" or dur == 0 or dur == 0.0) and dur_str:
+        dur = dur_str
+    return _format_duration(dur)
 
 
 def _pick_thumbnail(entry: dict) -> str:
@@ -169,7 +190,7 @@ def _normalize_entry(entry: dict, fallback_url: str = "") -> Optional[dict]:
     if not title or not url:
         return None
     duration = entry.get("duration")
-    duration_str = entry.get("duration_string") or _format_duration(duration)
+    duration_str = format_duration_text(entry)
     uploader = entry.get("uploader") or entry.get("channel") or "YouTube 頻道"
     return {
         "id": str(vid or url),

@@ -11,8 +11,8 @@ import customtkinter as ctk
 from PIL import ImageOps
 
 from ytdlp_gui.gui.icons import get_placeholder_thumb
-from ytdlp_gui.gui.queue_view_model import CardModel
-from ytdlp_gui.gui.theme import COLORS, RADIUS, font, mono_font
+from ytdlp_gui.gui.queue_view_model import CardModel, row_detail_text
+from ytdlp_gui.gui.theme import COLORS, font, mono_font
 
 _STATUS_COLORS: Dict[str, str] = {
     "waiting": "text_secondary",
@@ -68,6 +68,7 @@ class QueueCard(ctk.CTkFrame):
         on_retry: Callable[[str], None],
         on_remove: Callable[[str], None],
         on_open_folder: Callable[[str], None],
+        detailed: bool = False,
         **kwargs,
     ):
         super().__init__(
@@ -84,13 +85,18 @@ class QueueCard(ctk.CTkFrame):
         self.on_retry = on_retry
         self.on_remove = on_remove
         self.on_open_folder = on_open_folder
+        self.detailed = detailed
 
-        self._raw_title: str = model.title
-        self._raw_note: str = self._build_note_text(model)
         self._current_thumb_url: str = ""
         self._last_width: int = 0
         self._title_font = font(14, bold=True)
         self._note_font = font(12)
+        self._detail_font = font(12)
+        self._detail_mono_font = mono_font(12)
+        self._detail_mono_bold_font = mono_font(12, bold=True)
+
+        self._raw_title: str = model.title
+        self._raw_note: str = self._build_note_text(model)
 
         self.grid_columnconfigure(0, weight=0)
         self.grid_columnconfigure(1, weight=1)
@@ -200,7 +206,8 @@ class QueueCard(ctk.CTkFrame):
         # Row 2 (Col 2): Action buttons (right-aligned)
         # -------------------------------------------------------------------
         self.action_frame = ctk.CTkFrame(self, fg_color="transparent")
-        self.action_frame.grid(row=2, column=2, sticky="e", padx=(0, 12), pady=(2, 8))
+        action_sticky = "ne" if (self.detailed and model.status_key in ("completed", "failed")) else "e"
+        self.action_frame.grid(row=2, column=2, sticky=action_sticky, padx=(0, 12), pady=(2, 8))
 
         self.btn_cancel = ctk.CTkButton(
             self.action_frame,
@@ -265,18 +272,88 @@ class QueueCard(ctk.CTkFrame):
         )
 
         self._sync_action_buttons(model.actions)
+
+        if self.detailed:
+            self.detailed_frame = ctk.CTkFrame(self, fg_color="transparent")
+            self.detail_line1_lbl = ctk.CTkLabel(
+                self.detailed_frame,
+                text="",
+                anchor="w",
+            )
+            self.detail_line1_lbl.pack(fill="x", anchor="w", pady=(1, 1))
+
+            self.detail_line2_lbl = ctk.CTkLabel(
+                self.detailed_frame,
+                text="",
+                anchor="w",
+                justify="left",
+            )
+            self.detail_line2_lbl.pack(fill="x", anchor="w", pady=(1, 2))
+
+            self._sync_detailed_section(model)
+
         self._request_thumbnail(model.thumbnail)
         self._update_text_fitting()
 
         self.bind("<Configure>", self._on_configure)
 
-    @staticmethod
-    def _build_note_text(model: CardModel) -> str:
+    def _build_note_text(self, model: CardModel) -> str:
         if model.status_key == "completed":
             return model.note
-        if model.status_key == "failed":
+        if not self.detailed and model.status_key == "failed":
             return model.error_title or model.error_message or ""
         return ""
+
+    def _sync_detailed_section(self, model: CardModel) -> None:
+        if not self.detailed:
+            return
+        if model.status_key in ("completed", "failed"):
+            line1, line2 = row_detail_text(model)
+            if model.status_key == "completed":
+                self.detail_line1_lbl.configure(
+                    font=self._detail_font,
+                    text_color=COLORS["text_secondary"],
+                    text=line1,
+                    wraplength=0,
+                )
+                if line2:
+                    self.detail_line2_lbl.configure(
+                        font=self._detail_mono_font,
+                        text_color=COLORS["text_muted"],
+                        text=line2,
+                        wraplength=0,
+                    )
+                    if not self.detail_line2_lbl.winfo_manager():
+                        self.detail_line2_lbl.pack(fill="x", anchor="w", pady=(1, 2))
+                else:
+                    self.detail_line2_lbl.configure(text="")
+                    if self.detail_line2_lbl.winfo_manager():
+                        self.detail_line2_lbl.pack_forget()
+            else:
+                self.detail_line1_lbl.configure(
+                    font=self._detail_mono_bold_font,
+                    text_color=COLORS["danger_text"],
+                    text=line1,
+                    wraplength=0,
+                )
+                if line2:
+                    self.detail_line2_lbl.configure(
+                        font=self._detail_font,
+                        text_color=COLORS["text_secondary"],
+                        text=line2,
+                    )
+                    if not self.detail_line2_lbl.winfo_manager():
+                        self.detail_line2_lbl.pack(fill="x", anchor="w", pady=(1, 2))
+                else:
+                    self.detail_line2_lbl.configure(text="")
+                    if self.detail_line2_lbl.winfo_manager():
+                        self.detail_line2_lbl.pack_forget()
+
+            if not self.detailed_frame.winfo_manager():
+                self.detailed_frame.grid(row=2, column=1, sticky="new", padx=(0, 8), pady=(2, 8))
+        else:
+            if self.detailed_frame.winfo_manager():
+                self.detailed_frame.grid_forget()
 
     def _update_text_fitting(self, width: Optional[int] = None) -> None:
         card_w = width or self.winfo_width()
@@ -308,11 +385,38 @@ class QueueCard(ctk.CTkFrame):
             if self.note_label.winfo_manager():
                 self.note_label.pack_forget()
 
+        # 3. Fit detailed section
+        if self.detailed and self.detailed_frame.winfo_manager():
+            action_w = 0
+            if self.action_frame.winfo_manager():
+                action_w = max(self.action_frame.winfo_width(), self.action_frame.winfo_reqwidth())
+            if action_w <= 1:
+                if "open_folder" in self.model.actions:
+                    action_w = 94
+                elif "retry" in self.model.actions or "remove" in self.model.actions:
+                    action_w = 140
+                elif "cancel" in self.model.actions:
+                    action_w = 70
+                else:
+                    action_w = 0
+
+            avail_detail = max(20, card_w - 110 - action_w)
+            if self.model.status_key == "completed":
+                raw_path = self.model.saved_filepath or self.model.output_path or ""
+                fitted_path = fit_text(raw_path, avail_detail, self._detail_font.measure)
+                self.detail_line1_lbl.configure(text=fitted_path)
+            elif self.model.status_key == "failed":
+                line1, _ = row_detail_text(self.model)
+                fitted_code = fit_text(line1, avail_detail, self._detail_mono_bold_font.measure)
+                self.detail_line1_lbl.configure(text=fitted_code)
+                if self.detail_line2_lbl.winfo_manager():
+                    self.detail_line2_lbl.configure(wraplength=avail_detail)
+
     def _on_configure(self, event) -> None:
-        if event.widget is self:
-            if event.width != self._last_width:
-                self._last_width = event.width
-                self._update_text_fitting(event.width)
+        w = self.winfo_width()
+        if w > 20 and w != self._last_width:
+            self._last_width = w
+            self._update_text_fitting(w)
 
     def _sync_action_buttons(self, actions: tuple) -> None:
         button_map = {
@@ -365,14 +469,17 @@ class QueueCard(ctk.CTkFrame):
                 text_color=COLORS[status_col],
             )
 
-        # Progress bar
+        # Progress bar & Action frame sticky
         if new_model.status_key in ("waiting", "downloading", "converting", "embedding_cover"):
             self.progress_bar.set(new_model.progress)
             if not self.progress_bar.winfo_manager():
                 self.progress_bar.grid(row=2, column=1, sticky="ew", padx=(0, 8), pady=(4, 8))
+            self.action_frame.grid(row=2, column=2, sticky="e", padx=(0, 12), pady=(2, 8))
         else:
             if self.progress_bar.winfo_manager():
                 self.progress_bar.grid_forget()
+            action_sticky = "ne" if (self.detailed and new_model.status_key in ("completed", "failed")) else "e"
+            self.action_frame.grid(row=2, column=2, sticky=action_sticky, padx=(0, 12), pady=(2, 8))
 
         # Stats (percent and speed)
         if new_model.percent_text:
@@ -398,6 +505,9 @@ class QueueCard(ctk.CTkFrame):
 
         if new_model.thumbnail != old_model.thumbnail:
             self._request_thumbnail(new_model.thumbnail)
+
+        if self.detailed:
+            self._sync_detailed_section(new_model)
 
         self._update_text_fitting()
 

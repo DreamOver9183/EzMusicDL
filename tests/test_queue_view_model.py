@@ -9,10 +9,16 @@ import pytest
 
 from ytdlp_gui.core.download_manager import DownloadItem, DownloadStatus
 from ytdlp_gui.gui.queue_view_model import (
+    QUEUE_FILTERS,
+    QUEUE_FILTER_LABELS,
     CardModel,
     build_card_model,
+    empty_message,
+    filter_counts,
+    filter_items,
     order_for_live_panel,
     plan_card_updates,
+    row_detail_text,
     summarize,
 )
 
@@ -267,3 +273,177 @@ def test_fit_text_pure_function():
 
     # 4. Empty string
     assert fit_text("", 50, mock_measure) == ""
+
+
+def test_filter_counts_and_filters():
+    """Verify QUEUE_FILTERS constants and filter_counts categorizations."""
+    assert QUEUE_FILTERS == ("all", "active", "completed", "failed")
+    assert QUEUE_FILTER_LABELS["all"] == "全部"
+    assert QUEUE_FILTER_LABELS["active"] == "進行中"
+    assert QUEUE_FILTER_LABELS["completed"] == "已完成"
+    assert QUEUE_FILTER_LABELS["failed"] == "失敗"
+
+    items = [
+        SimpleNamespace(status=DownloadStatus.PENDING),
+        SimpleNamespace(status=DownloadStatus.DOWNLOADING),
+        SimpleNamespace(status=DownloadStatus.COMPLETED),
+        SimpleNamespace(status=DownloadStatus.COMPLETED),
+        SimpleNamespace(status=DownloadStatus.FAILED),
+        SimpleNamespace(status=DownloadStatus.CANCELLED),
+    ]
+
+    counts = filter_counts(items)
+    # all: non-cancelled (5 items)
+    assert counts["all"] == 5
+    # active: pending + downloading (2 items)
+    assert counts["active"] == 2
+    # completed: 2 items
+    assert counts["completed"] == 2
+    # failed: 1 item
+    assert counts["failed"] == 1
+
+
+def test_filter_items_order_and_filtering():
+    """Verify filter_items sorts via order_for_live_panel and filters by category."""
+    items = [
+        SimpleNamespace(id="w1", status=DownloadStatus.PENDING, created_at=10.0),
+        SimpleNamespace(id="c1", status=DownloadStatus.COMPLETED, created_at=1.0, completed_at=5.0),
+        SimpleNamespace(id="f1", status=DownloadStatus.FAILED, created_at=2.0),
+        SimpleNamespace(id="dl1", status=DownloadStatus.DOWNLOADING, created_at=12.0),
+        SimpleNamespace(id="can", status=DownloadStatus.CANCELLED, created_at=20.0),
+    ]
+
+    # "all" -> excludes cancelled, sorted
+    all_res = filter_items(items, "all")
+    assert [it.id for it in all_res] == ["dl1", "w1", "f1", "c1"]
+
+    # "active" -> dl1, w1
+    active_res = filter_items(items, "active")
+    assert [it.id for it in active_res] == ["dl1", "w1"]
+
+    # "completed" -> c1
+    comp_res = filter_items(items, "completed")
+    assert [it.id for it in comp_res] == ["c1"]
+
+    # "failed" -> f1
+    fail_res = filter_items(items, "failed")
+    assert [it.id for it in fail_res] == ["f1"]
+
+    # unknown key -> falls back to "all"
+    unknown_res = filter_items(items, "non_existent_key")
+    assert [it.id for it in unknown_res] == ["dl1", "w1", "f1", "c1"]
+
+
+def test_row_detail_text_all_states():
+    """Verify row_detail_text for completed, failed, and other states."""
+    # 1. Completed with saved_filepath and file_size
+    m_comp = CardModel(
+        id="c1", title="Comp", format_label="MP3", status_key="completed",
+        status_text="已完成", percent_text="100%", speed_text="", progress=1.0,
+        note="", error_title="", error_code="", error_message="", actions=(),
+        thumbnail="", saved_filepath="D:/Music/song.mp3", file_size="8.4 MB", output_path="D:/Music",
+    )
+    line1, line2 = row_detail_text(m_comp)
+    assert line1 == "D:/Music/song.mp3"
+    assert line2 == "8.4 MB"
+
+    # 2. Completed without saved_filepath -> falls back to output_path
+    m_comp_fallback = CardModel(
+        id="c2", title="Comp Fallback", format_label="MP3", status_key="completed",
+        status_text="已完成", percent_text="100%", speed_text="", progress=1.0,
+        note="", error_title="", error_code="", error_message="", actions=(),
+        thumbnail="", saved_filepath="", file_size="", output_path="D:/Music",
+    )
+    line1, line2 = row_detail_text(m_comp_fallback)
+    assert line1 == "D:/Music"
+    assert line2 == ""
+
+    # 3. Failed with error_code and error_message
+    m_fail = CardModel(
+        id="f1", title="Fail", format_label="MP3", status_key="failed",
+        status_text="失敗", percent_text="", speed_text="", progress=0.0,
+        note="", error_title="下載失敗", error_code="HTTP_403",
+        error_message="存取遭拒，建議更新 Cookie", actions=(),
+        thumbnail="", saved_filepath="", file_size="", output_path="",
+    )
+    line1, line2 = row_detail_text(m_fail)
+    assert line1 == "錯誤代碼 HTTP_403"
+    assert line2 == "存取遭拒，建議更新 Cookie"
+
+    # 4. Failed without error_code or error_message -> UNKNOWN_ERROR and error_title
+    m_fail_unknown = CardModel(
+        id="f2", title="Fail Unknown", format_label="MP3", status_key="failed",
+        status_text="失敗", percent_text="", speed_text="", progress=0.0,
+        note="", error_title="未知問題", error_code="", error_message="", actions=(),
+        thumbnail="", saved_filepath="", file_size="", output_path="",
+    )
+    line1, line2 = row_detail_text(m_fail_unknown)
+    assert line1 == "錯誤代碼 UNKNOWN_ERROR"
+    assert line2 == "未知問題"
+
+    # 5. Waiting / Downloading -> empty lines
+    m_dl = CardModel(
+        id="dl", title="DL", format_label="MP3", status_key="downloading",
+        status_text="下載中", percent_text="50%", speed_text="1MB/s", progress=0.5,
+        note="", error_title="", error_code="", error_message="", actions=(),
+        thumbnail="", saved_filepath="", file_size="", output_path="",
+    )
+    assert row_detail_text(m_dl) == ("", "")
+
+
+def test_empty_message_all_keys():
+    """Verify distinct empty message strings for each filter category and fallback."""
+    msgs = {k: empty_message(k) for k in QUEUE_FILTERS}
+    # All 4 messages must be distinct
+    assert len(set(msgs.values())) == 4
+    # Unknown key returns "all" message
+    assert empty_message("unknown_category") == empty_message("all")
+
+
+def test_filter_items_with_card_models():
+    """Verify passing a list of CardModel to filter_items is not emptied and filters properly."""
+    cards = [
+        CardModel(
+            id="c_wait", title="Waiting Song", format_label="MP3", status_key="waiting",
+            status_text="等待中", percent_text="", speed_text="", progress=0.0,
+            note="", error_title="", error_code="", error_message="", actions=(),
+            thumbnail="", saved_filepath="", file_size="", output_path="",
+        ),
+        CardModel(
+            id="c_dl", title="Downloading Song", format_label="MP3", status_key="downloading",
+            status_text="下載中", percent_text="50%", speed_text="1MB/s", progress=0.5,
+            note="", error_title="", error_code="", error_message="", actions=(),
+            thumbnail="", saved_filepath="", file_size="", output_path="",
+        ),
+        CardModel(
+            id="c_done", title="Completed Song", format_label="MP3", status_key="completed",
+            status_text="已完成", percent_text="100%", speed_text="", progress=1.0,
+            note="", error_title="", error_code="", error_message="", actions=(),
+            thumbnail="", saved_filepath="", file_size="", output_path="",
+        ),
+        CardModel(
+            id="c_fail", title="Failed Song", format_label="MP3", status_key="failed",
+            status_text="失敗", percent_text="", speed_text="", progress=0.0,
+            note="", error_title="", error_code="ERR", error_message="msg", actions=(),
+            thumbnail="", saved_filepath="", file_size="", output_path="",
+        ),
+        CardModel(
+            id="c_cancel", title="Cancelled Song", format_label="MP3", status_key="cancelled",
+            status_text="已取消", percent_text="", speed_text="", progress=0.0,
+            note="", error_title="", error_code="", error_message="", actions=(),
+            thumbnail="", saved_filepath="", file_size="", output_path="",
+        ),
+    ]
+
+    all_cards = filter_items(cards, "all")
+    assert len(all_cards) == 4
+    assert [c.id for c in all_cards] == ["c_dl", "c_wait", "c_fail", "c_done"]
+
+    active_cards = filter_items(cards, "active")
+    assert [c.id for c in active_cards] == ["c_dl", "c_wait"]
+
+    completed_cards = filter_items(cards, "completed")
+    assert [c.id for c in completed_cards] == ["c_done"]
+
+    failed_cards = filter_items(cards, "failed")
+    assert [c.id for c in failed_cards] == ["c_fail"]

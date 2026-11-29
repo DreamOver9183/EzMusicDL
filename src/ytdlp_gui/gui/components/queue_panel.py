@@ -17,7 +17,7 @@ from ytdlp_gui.gui.queue_view_model import (
     plan_card_updates,
     summarize,
 )
-from ytdlp_gui.gui.theme import COLORS, RADIUS, font
+from ytdlp_gui.gui.theme import COLORS, font
 from ytdlp_gui.utils.shell_actions import reveal_file
 
 logger = logging.getLogger(__name__)

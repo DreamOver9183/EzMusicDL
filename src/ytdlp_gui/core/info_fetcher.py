@@ -161,8 +161,7 @@ class InfoFetcher:
         fetched_title = info.get("title")
         uploader = info.get("uploader") or info.get("channel") or "YouTube 頻道"
         thumbnail = ytdlp_wrapper._pick_thumbnail(info)
-        dur = info.get("duration")
-        duration_str = info.get("duration_string") or ytdlp_wrapper._format_duration(dur)
+        duration_str = ytdlp_wrapper.format_duration_text(info)
         filesize = info.get("filesize") or 0
 
         updated = False

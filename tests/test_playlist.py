@@ -203,3 +203,89 @@ def test_extract_playlist_entries_cancelled(
 
     assert res.error == "已取消"
     assert len(res.entries) == 0
+
+
+def test_format_duration_text():
+    """Verify format_duration_text formats short durations to mm:ss and retains colon strings."""
+    from ytdlp_gui.core.ytdlp_wrapper import format_duration_text
+
+    # 1. 19 seconds duration_string becomes "00:19"
+    assert format_duration_text({"duration_string": "19"}) == "00:19"
+
+    # 2. duration_string with colon is preserved directly
+    assert format_duration_text({"duration_string": "3:21"}) == "3:21"
+    assert format_duration_text({"duration_string": "1:05:30"}) == "1:05:30"
+
+    # 3. Neither duration nor duration_string -> "未知長度"
+    assert format_duration_text({}) == "未知長度"
+    assert format_duration_text(None) == "未知長度"
+    assert format_duration_text({"duration": None, "duration_string": ""}) == "未知長度"
+
+    # 4. Numeric duration fallback
+    assert format_duration_text({"duration": 19}) == "00:19"
+    assert format_duration_text({"duration": 201}) == "03:21"
+
+
+def test_format_duration_abnormal_inputs():
+    """Verify _format_duration and format_duration_text return '未知長度' on all abnormal inputs without exceptions."""
+    import math
+    from ytdlp_gui.core.ytdlp_wrapper import _format_duration, format_duration_text, _normalize_entry
+
+    abnormal_values = [
+        None,
+        "abc",
+        [],
+        {},
+        float("nan"),
+        "nan",
+        float("inf"),
+        "inf",
+        float("-inf"),
+        "-inf",
+        "1e400",
+        float("1e400"),
+        10 ** 1000,
+        0,
+        0.0,
+        "0",
+        -1,
+        -0.5,
+        "-1",
+    ]
+
+    for val in abnormal_values:
+        assert _format_duration(val) == "未知長度", f"Failed for _format_duration({val!r})"
+        assert format_duration_text({"duration": val}) == "未知長度", f"Failed for format_duration_text duration={val!r}"
+        if isinstance(val, (str, int, float)) and not (isinstance(val, float) and math.isnan(val)):
+            assert format_duration_text({"duration_string": str(val)}) == "未知長度", f"Failed for duration_string={val!r}"
+
+    # Verify normal values
+    assert _format_duration(19) == "00:19"
+    assert _format_duration("19") == "00:19"
+    assert _format_duration(201) == "03:21"
+    assert format_duration_text({"duration": 19}) == "00:19"
+    assert format_duration_text({"duration_string": "19"}) == "00:19"
+    assert format_duration_text({"duration_string": "3:21"}) == "3:21"
+    assert format_duration_text({"duration": float("inf"), "duration_string": "3:21"}) == "3:21"
+
+    # _normalize_entry with duration=float('inf') still returns an item
+    entry_inf = {
+        "id": "12345678901",
+        "title": "Infinity Duration Track",
+        "duration": float("inf"),
+    }
+    item_inf = _normalize_entry(entry_inf)
+    assert item_inf is not None
+    assert item_inf["id"] == "12345678901"
+    assert item_inf["title"] == "Infinity Duration Track"
+    assert item_inf["duration_str"] == "未知長度"
+
+    # _normalize_entry with duration_string='1e400'
+    entry_huge = {
+        "id": "12345678902",
+        "title": "Huge Duration Track",
+        "duration_string": "1e400",
+    }
+    item_huge = _normalize_entry(entry_huge)
+    assert item_huge is not None
+    assert item_huge["duration_str"] == "未知長度"
