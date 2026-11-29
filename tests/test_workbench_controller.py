@@ -472,3 +472,73 @@ def test_default_parsers_search_and_playlist(monkeypatch: pytest.MonkeyPatch):
     pl = parsers.playlist("https://www.youtube.com/playlist?list=PLtest123")
     assert pl.title == "Mock Playlist"
     assert captured_playlist[-1] == ("https://www.youtube.com/playlist?list=PLtest123", 50, 30)
+
+
+def test_workbench_controller_blocked_mechanism(workbench):
+    """Verify set_blocked prevents parsing, terminates active parses, and resumes on unblock."""
+    ctrl, _, _, parsers, executor, term_calls = workbench
+
+    # 1. Block while idle
+    ctrl.set_blocked("系統修復中，暫停解析")
+    assert ctrl.blocked is True
+    assert ctrl.notice == "系統修復中，暫停解析"
+    assert ctrl.poll() is True
+    assert ctrl.poll() is False
+
+    # submit is blocked
+    res = ctrl.submit("周杰倫 晴天")
+    assert res == "blocked"
+    assert len(executor.tasks) == 0
+    assert ctrl.notice == "系統修復中，暫停解析"
+
+    # expand_radio does nothing
+    ctrl.expand_radio()
+    assert len(executor.tasks) == 0
+
+    # 2. Unblock restores normal parsing
+    ctrl.set_blocked(None)
+    assert ctrl.blocked is False
+    assert ctrl.notice == ""
+    assert ctrl.poll() is True
+    assert ctrl.poll() is False
+
+    cand_kw = [{"id": "kw1", "title": "KW Song", "url": "https://www.youtube.com/watch?v=kw000000001"}]
+    parsers.search_result = (cand_kw, "")
+    res = ctrl.submit("周杰倫 晴天")
+    assert res == "keyword"
+    assert len(executor.tasks) == 1
+    assert ctrl.phase == "loading"
+
+    # 3. Block while parsing (loading) terminates parse and returns to idle
+    term_count_before = len(term_calls)
+    ctrl.set_blocked("引擎維護中")
+    assert ctrl.blocked is True
+    assert len(term_calls) == term_count_before + 1
+    assert ctrl.phase == "idle"
+    assert ctrl.notice == "引擎維護中"
+
+    # Old background task completes, poll() returns True from set_blocked but ignores old result
+    executor.run_all()
+    assert ctrl.poll() is True
+    assert ctrl.poll() is False
+    assert ctrl.phase == "idle"
+    assert ctrl.notice == "引擎維護中"
+
+    # Unblock clears notice
+    ctrl.set_blocked(None)
+    assert ctrl.blocked is False
+    assert ctrl.notice == ""
+    assert ctrl.poll() is True
+    assert ctrl.poll() is False
+
+
+def test_set_blocked_triggers_poll_true(workbench):
+    """Verify set_blocked causes next poll() to return True for UI redraw (Item 14 & 18)."""
+    ctrl, _, _, _, _, _ = workbench
+    assert ctrl.poll() is False
+    ctrl.set_blocked("維護中")
+    assert ctrl.poll() is True
+    assert ctrl.poll() is False
+    ctrl.set_blocked(None)
+    assert ctrl.poll() is True
+    assert ctrl.poll() is False

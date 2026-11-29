@@ -4,8 +4,10 @@ Notifications - Restrained Win11 Fluent toast notifications (Zero Emoji).
 """
 
 import logging
+import queue
 from enum import Enum
 from tkinter import messagebox
+from typing import Optional
 
 import customtkinter as ctk
 
@@ -29,25 +31,55 @@ class NotificationManager:
         self.parent_window = parent_window
         self.notifications_enabled = True
         self.toast_notifications = []
+        self._queue: queue.Queue = queue.Queue()
+        self._poll_job: Optional[str] = None
+        if parent_window is not None:
+            self.start(parent_window)
 
     def set_parent_window(self, parent_window):
         self.parent_window = parent_window
+
+    def start(self, parent_window):
+        """Start polling queued notifications on the main thread."""
+        self.parent_window = parent_window
+        if self._poll_job is None and self.parent_window is not None:
+            try:
+                self._poll_job = self.parent_window.after(250, self._poll_notifications)
+            except Exception as e:
+                self.logger.debug("排程通知輪詢失敗: %s", e)
+
+    def stop(self):
+        """Cancel polling timer, clear parent window, and discard pending notifications."""
+        if self._poll_job is not None and self.parent_window is not None:
+            try:
+                self.parent_window.after_cancel(self._poll_job)
+            except Exception:
+                pass
+            self._poll_job = None
+        self.parent_window = None
+        while not self._queue.empty():
+            try:
+                self._queue.get_nowait()
+            except queue.Empty:
+                break
 
     def enable_notifications(self, enabled: bool):
         self.notifications_enabled = enabled
 
     def show_success(self, title: str, message: str, show_toast: bool = True):
-        self._show_notification(NotificationType.SUCCESS, title, message, show_toast)
+        self._show_notification(NotificationType.SUCCESS, title, message, show_toast, show_dialog=False)
 
     def show_error(self, title: str, message: str, show_toast: bool = True, show_dialog: bool = False):
-        self._show_notification(NotificationType.ERROR, title, message, show_toast)
-        if show_dialog and self.parent_window:
-            messagebox.showerror(title, message, parent=self.parent_window)
+        self._show_notification(NotificationType.ERROR, title, message, show_toast, show_dialog=show_dialog)
 
-    def _show_notification(self, notification_type: NotificationType, title: str, message: str, show_toast: bool):
-        if not self.notifications_enabled:
-            return
-
+    def _show_notification(
+        self,
+        notification_type: NotificationType,
+        title: str,
+        message: str,
+        show_toast: bool,
+        show_dialog: bool = False,
+    ):
         log_message = f"{title}: {message}"
         if notification_type == NotificationType.ERROR:
             self.logger.error(log_message)
@@ -56,8 +88,38 @@ class NotificationManager:
         else:
             self.logger.info(log_message)
 
-        if show_toast and self.parent_window:
-            self.parent_window.after(0, lambda: self._show_toast(notification_type, title, message))
+        if not self.notifications_enabled:
+            return
+
+        self._queue.put((notification_type, title, message, show_toast, show_dialog))
+
+    def _poll_notifications(self):
+        try:
+            while not self._queue.empty():
+                try:
+                    notification_type, title, message, show_toast, show_dialog = self._queue.get_nowait()
+                except queue.Empty:
+                    break
+
+                if not self.notifications_enabled:
+                    continue
+
+                if show_toast and self.parent_window:
+                    self._show_toast(notification_type, title, message)
+
+                if show_dialog and self.parent_window:
+                    try:
+                        messagebox.showerror(title, message, parent=self.parent_window)
+                    except Exception as e:
+                        self.logger.error("顯示錯誤對話框失敗: %s", e)
+        except Exception as e:
+            self.logger.debug("輪詢通知發生例外: %s", e)
+
+        if self.parent_window is not None:
+            try:
+                self._poll_job = self.parent_window.after(250, self._poll_notifications)
+            except Exception:
+                self._poll_job = None
 
     def _show_toast(self, notification_type: NotificationType, title: str, message: str):
         try:
@@ -125,7 +187,7 @@ class ToastNotification(ctk.CTkToplevel):
             content_frame,
             text=title,
             font=font(15, bold=True),
-            text_color=COLORS["danger"] if is_error else COLORS["text_primary"],
+            text_color=COLORS["danger_text"] if is_error else COLORS["text_primary"],
             anchor="w",
         ).grid(row=0, column=1, sticky="ew")
 
@@ -191,7 +253,7 @@ class ErrorHandler:
             )
 
     def handle_unexpected_error(self, error: Exception, context: str = ""):
-        user_msg = "發生未預期的狀況，請再試一次，或點右上角「設定與修復」複製診斷紀錄。"
+        user_msg = "發生未預期的狀況，請再試一次，或至「系統設定」頁複製診斷紀錄。"
         self.logger.error("未預期錯誤 (%s): %s", context, error, exc_info=True)
         self.notification_manager.show_error("系統提醒", user_msg, show_toast=True, show_dialog=True)
 
@@ -216,5 +278,5 @@ def get_error_handler() -> ErrorHandler:
 
 def init_notifications(parent_window):
     notification_manager = get_notification_manager()
-    notification_manager.set_parent_window(parent_window)
+    notification_manager.start(parent_window)
     return notification_manager

@@ -6,6 +6,7 @@ Info Fetcher - Background metadata fetching with bounded daemon workers.
 import logging
 import queue
 import threading
+import time
 from typing import Optional
 
 from ytdlp_gui.utils.error_translations import analyze_error
@@ -57,10 +58,26 @@ class InfoFetcher:
                 except (queue.Empty, ValueError):
                     break
 
+    def _is_paused(self) -> bool:
+        dm = self.download_manager
+        if getattr(dm, "_paused_for_maintenance", False):
+            return True
+        try:
+            from . import process_tracker
+
+            if process_tracker.tracker.in_maintenance:
+                return True
+        except Exception:
+            pass
+        return False
+
     def _worker_loop(self):
         while True:
             if self._shutdown:
                 break
+            if self._is_paused():
+                time.sleep(0.1)
+                continue
             try:
                 item_id = self._queue.get(timeout=0.2)
             except queue.Empty:
@@ -69,8 +86,21 @@ class InfoFetcher:
                 break
 
             try:
+                if self._is_paused():
+                    if not self._shutdown:
+                        self._queue.put(item_id)
+                    time.sleep(0.1)
+                    continue
+
                 if not self._shutdown and not self.download_manager._is_shutting_down():
-                    self._fetch_item_info(item_id)
+                    res = self._fetch_item_info(item_id)
+                    if (
+                        res == "interrupted"
+                        and not self._shutdown
+                        and not self.download_manager._is_shutting_down()
+                    ):
+                        self._queue.put(item_id)
+                        time.sleep(0.1)
             finally:
                 try:
                     self._queue.task_done()
@@ -80,17 +110,23 @@ class InfoFetcher:
     def _fetch_item_info(self, item_id: str):
         dm = self.download_manager
 
+        if self._is_paused():
+            return "interrupted"
+
         with dm.queue_lock:
             if self._shutdown or dm._is_shutting_down():
-                return
+                return "shutdown"
+            if self._is_paused():
+                return "interrupted"
             item = None
             for it in dm.download_queue:
                 if it.id == item_id:
                     item = it
                     break
             from .download_manager import DownloadStatus
+
             if not item or item.status == DownloadStatus.CANCELLED:
-                return
+                return "cancelled"
             url = item.url
 
         base_args = [
@@ -102,7 +138,9 @@ class InfoFetcher:
 
         for idx, browser in enumerate(browsers, 1):
             if self._shutdown or dm._is_shutting_down():
-                return
+                return "shutdown"
+            if self._is_paused():
+                return "interrupted"
             with dm.queue_lock:
                 item = None
                 for it in dm.download_queue:
@@ -110,7 +148,9 @@ class InfoFetcher:
                         item = it
                         break
                 if not item or item.status == DownloadStatus.CANCELLED:
-                    return
+                    return "cancelled"
+                if self._is_paused():
+                    return "interrupted"
 
             extra = list(base_args)
             if browser is None:
@@ -137,10 +177,12 @@ class InfoFetcher:
                 self.logger.debug("[INFO_FETCH] extract_info 丟出例外: %s", e)
                 info = None
 
+            if self._is_paused():
+                return "interrupted"
             if info:
                 break
             if self._shutdown or dm._is_shutting_down():
-                return
+                return "shutdown"
             raw_err = ytdlp_wrapper.get_last_error()
             if raw_err:
                 diag = analyze_error(raw_err)
@@ -152,11 +194,15 @@ class InfoFetcher:
                 )
 
         if not info:
+            if self._is_paused():
+                return "interrupted"
             # Info fetch failed; keep URL title, do not mark item as failed
-            return
+            return "failed"
 
         if self._shutdown or dm._is_shutting_down():
-            return
+            return "shutdown"
+        if self._is_paused():
+            return "interrupted"
 
         fetched_title = info.get("title")
         uploader = info.get("uploader") or info.get("channel") or "YouTube 頻道"

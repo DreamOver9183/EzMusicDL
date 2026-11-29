@@ -302,6 +302,15 @@ class ParserWorkbenchView(ctk.CTkFrame):
         )
         desc_lbl.pack()
 
+        self.idle_notice_lbl = ctk.CTkLabel(
+            self.idle_frame,
+            text="",
+            font=font(13),
+            text_color=COLORS["danger_text"],
+            wraplength=280,
+            justify="center",
+        )
+
     def _setup_loading_view(self) -> None:
         self.loading_frame = ctk.CTkFrame(self.dynamic_content, fg_color="transparent")
         self.loading_frame.grid_columnconfigure(0, weight=1)
@@ -564,7 +573,8 @@ class ParserWorkbenchView(ctk.CTkFrame):
 
         def_fmt = self.settings_manager.get("default_audio_format", DEFAULT_AUDIO_FORMAT)
         fmt_obj = get_audio_format(def_fmt)
-        self._selected_format_key = fmt_obj.key if fmt_obj.key in ("mp3_320", "m4a", "opus") else "mp3_320"
+        self._last_default_format = fmt_obj.key if fmt_obj.key in ("mp3_320", "m4a", "opus") else "mp3_320"
+        self._selected_format_key = self._last_default_format
 
         self._format_buttons = {}
         formats = [
@@ -627,6 +637,24 @@ class ParserWorkbenchView(ctk.CTkFrame):
         """Return the key of currently selected format."""
         return self._selected_format_key
 
+    def sync_preferences(self) -> None:
+        """Reload audio format and cover settings from settings_manager and update UI."""
+        def_fmt = self.settings_manager.get("default_audio_format", DEFAULT_AUDIO_FORMAT)
+        fmt_obj = get_audio_format(def_fmt)
+        curr_default = fmt_obj.key if fmt_obj.key in ("mp3_320", "m4a", "opus") else "mp3_320"
+        if curr_default != getattr(self, "_last_default_format", None):
+            self._last_default_format = curr_default
+            self._selected_format_key = curr_default
+            self._update_format_buttons_style()
+
+        initial_cover = bool(self.settings_manager.get("embed_thumbnail", True))
+        if initial_cover:
+            self.cover_switch.select()
+        else:
+            self.cover_switch.deselect()
+
+        self._sync_view_state()
+
     def _on_format_selected(self, key: str) -> None:
         self._selected_format_key = key
         self._update_format_buttons_style()
@@ -670,7 +698,9 @@ class ParserWorkbenchView(ctk.CTkFrame):
         self.feedback_label.configure(text="")
         if self.feedback_label.winfo_manager():
             self.feedback_label.pack_forget()
-        self.controller.submit(query)
+        res = self.controller.submit(query)
+        if res == "blocked":
+            self._show_feedback(self.controller.notice or "目前系統維護中，暫停解析", is_error=True)
         self._sync_view_state()
 
     def _on_expand_radio_clicked(self) -> None:
@@ -774,7 +804,16 @@ class ParserWorkbenchView(ctk.CTkFrame):
             state="normal" if self.controller.can_submit() else "disabled",
         )
 
-        if phase == "error":
+        if phase == "idle":
+            if self.controller.notice:
+                self.idle_notice_lbl.configure(text=self.controller.notice)
+                if not self.idle_notice_lbl.winfo_manager():
+                    self.idle_notice_lbl.pack(pady=(10, 0))
+            else:
+                self.idle_notice_lbl.configure(text="")
+                if self.idle_notice_lbl.winfo_manager():
+                    self.idle_notice_lbl.pack_forget()
+        elif phase == "error":
             err = self.controller.error
             if err:
                 self.err_title_lbl.configure(text=err.title)

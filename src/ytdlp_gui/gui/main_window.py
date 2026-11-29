@@ -15,14 +15,14 @@ from ytdlp_gui.core import binary_manager
 from ytdlp_gui.core.download_manager import DownloadManager, DownloadStatus
 from ytdlp_gui.core.settings_manager import SettingsManager
 from ytdlp_gui.core.update_checker import UpdateChecker
-from ytdlp_gui.gui.components.help_dialog import HelpDialog
 from ytdlp_gui.gui.components.my_music_view import MyMusicView
 from ytdlp_gui.gui.components.parser_workbench_view import ParserWorkbenchView
-from ytdlp_gui.gui.components.placeholder_views import SettingsPlaceholderView
 from ytdlp_gui.gui.components.queue_view import QueueView
+from ytdlp_gui.gui.components.settings_view import SettingsView
 from ytdlp_gui.gui.components.sidebar_nav import SidebarNav
 from ytdlp_gui.gui.components.status_bar import StatusBar
 from ytdlp_gui.gui.icons import get_icon
+from ytdlp_gui.gui.settings_controller import SettingsController
 from ytdlp_gui.gui.theme import COLORS, RADIUS, apply_windows_titlebar, font
 from ytdlp_gui.gui.thumbnail_loader import ThumbnailLoader
 from ytdlp_gui.gui.ui_event_bridge import UiEventBridge
@@ -54,6 +54,12 @@ class YTDLPGUIApp:
         self.workbench_controller = WorkbenchController(
             download_manager=self.download_manager,
             settings_manager=self.settings_manager,
+        )
+        self.settings_controller = SettingsController(
+            settings_manager=self.settings_manager,
+            download_manager=self.download_manager,
+            update_checker=self.update_checker,
+            workbench_controller=self.workbench_controller,
         )
         self._latest_update_info: Optional[dict] = None
         self._update_banner_dismissed = False
@@ -209,9 +215,15 @@ class YTDLPGUIApp:
             on_go_to_parse=lambda: self.show_page("parse"),
         )
 
-        self.settings_placeholder = SettingsPlaceholderView(
+        self.settings_view = SettingsView(
             self.content_frame,
-            on_open_settings=self._open_help_dialog,
+            controller=self.settings_controller,
+            settings_manager=self.settings_manager,
+            download_manager=self.download_manager,
+            on_path_changed=self._on_save_path_changed,
+            on_engine_repaired=self._on_engine_repaired,
+            on_exit_for_update=self._exit_for_update,
+            on_update_checked=self._on_manual_update_checked,
         )
 
         # 4. Bottom status bar
@@ -227,8 +239,8 @@ class YTDLPGUIApp:
         self.nav_library = self.sidebar.nav_buttons["library"]
         self.nav_settings = self.sidebar.nav_buttons["settings"]
         self.cookie_lamp = self.status_bar.cookie_lamp
-        self.open_settings_button = self.settings_placeholder.open_settings_button
         self.dismiss_btn = self.update_banner_dismiss_btn
+        self.action_btn = self.update_action_btn
 
         # Initial page display
         self.show_page("parse")
@@ -244,7 +256,7 @@ class YTDLPGUIApp:
             "parse": self.parse_view,
             "queue": self.queue_view,
             "library": self.library_view,
-            "settings": self.settings_placeholder,
+            "settings": self.settings_view,
         }
 
         for page_k, page_widget in pages.items():
@@ -259,6 +271,7 @@ class YTDLPGUIApp:
             snapshot = self.download_manager.get_snapshot()
             self.queue_view.refresh(snapshot)
         elif key == "parse":
+            self.parse_view.sync_preferences()
             snapshot = self.download_manager.get_snapshot()
             self.parse_view.refresh_queue(snapshot)
         elif key == "library":
@@ -266,6 +279,7 @@ class YTDLPGUIApp:
         elif key == "settings":
             self.download_manager.refresh_cookie_status()
             self.status_bar.set_cookie(self.download_manager.get_cookie_status())
+            self.settings_view.on_show()
 
     def get_smoke_targets(self, page_key: str) -> Dict[str, Any]:
         """
@@ -288,8 +302,7 @@ class YTDLPGUIApp:
         elif page_key == "library":
             targets.update(self.library_view.get_smoke_targets())
         elif page_key == "settings":
-            targets["settings_placeholder"] = self.settings_placeholder
-            targets["open_settings_button"] = self.settings_placeholder.open_settings_button
+            targets.update(self.settings_view.get_smoke_targets())
         return targets
 
     def _get_proxies(self) -> Optional[dict]:
@@ -387,18 +400,7 @@ class YTDLPGUIApp:
             self.status_bar.set_cookie(self.download_manager.get_cookie_status())
 
     def _open_help_dialog(self) -> None:
-        self.logger.info("[UI] 開啟設定與修復視窗")
-        HelpDialog(
-            self.root,
-            settings_manager=self.settings_manager,
-            on_path_changed=self._on_save_path_changed,
-            on_engine_repaired=self._on_engine_repaired,
-            update_checker=self.update_checker,
-            initial_update_info=self._latest_update_info,
-            download_manager=self.download_manager,
-            on_app_exit_for_update=self._exit_for_update,
-            on_update_checked=self._on_manual_update_checked,
-        )
+        self.show_page("settings")
 
     def _start_background_update_check(self) -> None:
         import threading
@@ -423,6 +425,7 @@ class YTDLPGUIApp:
         if not info:
             return
         self._latest_update_info = info
+        self.settings_controller.set_update_info(info)
         if info.get("available") and not self._update_banner_dismissed:
             self._show_update_banner(info)
 
@@ -430,6 +433,7 @@ class YTDLPGUIApp:
         if not info:
             return
         self._latest_update_info = info
+        self.settings_controller.set_update_info(info)
         if info.get("available"):
             self._update_banner_dismissed = False
             self._show_update_banner(info)
@@ -441,7 +445,8 @@ class YTDLPGUIApp:
         self.update_banner.grid_remove()
 
     def _open_help_for_update(self) -> None:
-        self._open_help_dialog()
+        self.show_page("settings")
+        self.settings_view.focus_update_card()
 
     def _exit_for_update(self) -> None:
         self.logger.info("[UPDATE] 結束主程式以套用免安裝版更新")
@@ -450,6 +455,18 @@ class YTDLPGUIApp:
                 self.bridge.stop()
             except Exception:
                 pass
+        try:
+            self.settings_view.shutdown()
+        except Exception:
+            pass
+        try:
+            self.settings_controller.shutdown()
+        except Exception:
+            pass
+        try:
+            self.notification_manager.stop()
+        except Exception:
+            pass
         try:
             self.workbench_controller.shutdown()
         except Exception:
@@ -534,6 +551,18 @@ class YTDLPGUIApp:
                 except Exception:
                     pass
 
+            try:
+                self.settings_view.shutdown()
+            except Exception:
+                pass
+            try:
+                self.settings_controller.shutdown()
+            except Exception:
+                pass
+            try:
+                self.notification_manager.stop()
+            except Exception:
+                pass
             try:
                 self.workbench_controller.shutdown()
             except Exception:

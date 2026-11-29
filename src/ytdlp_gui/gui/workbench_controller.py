@@ -129,6 +129,8 @@ class WorkbenchController:
         self._error: Optional[TranslatedError] = None
         self._result_queue: queue.Queue = queue.Queue()
         self._shutdown = False
+        self._blocked_reason: Optional[str] = None
+        self._blocked_changed = False
 
     @staticmethod
     def _default_terminate_parse() -> None:
@@ -167,10 +169,48 @@ class WorkbenchController:
     def error(self) -> Optional[TranslatedError]:
         return self._error
 
+    @property
+    def blocked(self) -> bool:
+        return self._blocked_reason is not None
+
+    @property
+    def blocked_reason(self) -> Optional[str]:
+        return self._blocked_reason
+
+    def set_blocked(self, reason: Optional[str]) -> None:
+        """
+        Block or unblock parsing operations during maintenance.
+        When blocked, submit() returns "blocked", expand_radio() does nothing,
+        and if currently parsing, the process is terminated and state returns
+        from "loading" to "idle" showing the reason in notice.
+        When unblocked (reason is None), blocked state and notice are cleared.
+        """
+        self._blocked_changed = True
+        if reason is not None:
+            self._blocked_reason = reason
+            self._notice = reason
+            if self._phase == "loading":
+                self._seq += 1
+                self._terminate_parse()
+                self._phase = "idle"
+                self._candidates = []
+                self._selected.clear()
+                self._preview_index = 0
+                self._can_expand_radio = False
+                self._radio_original_url = ""
+                self._error = None
+        else:
+            if self._blocked_reason is not None and self._notice == self._blocked_reason:
+                self._notice = ""
+            self._blocked_reason = None
+
     def submit(self, text: str) -> str:
         """Classify and trigger background search or playlist expansion."""
         if self._shutdown:
             return "empty"
+        if self._blocked_reason is not None:
+            self._notice = self._blocked_reason
+            return "blocked"
 
         classified = classify_youtube_input(text)
         if classified.kind == "empty":
@@ -217,7 +257,12 @@ class WorkbenchController:
 
     def expand_radio(self) -> None:
         """Expand YouTube mix radio playlist into multi-track candidates."""
-        if self._shutdown or not self._can_expand_radio or not self._radio_original_url:
+        if (
+            self._shutdown
+            or self._blocked_reason is not None
+            or not self._can_expand_radio
+            or not self._radio_original_url
+        ):
             return
 
         self._seq += 1
@@ -301,13 +346,17 @@ class WorkbenchController:
             return False
 
         changed = False
+        if self._blocked_changed:
+            self._blocked_changed = False
+            changed = True
+
         while not self._result_queue.empty():
             try:
                 seq, payload = self._result_queue.get_nowait()
             except queue.Empty:
                 break
 
-            if seq != self._seq or self._shutdown:
+            if seq != self._seq or self._shutdown or self._blocked_reason is not None:
                 continue
 
             tag = payload[0]

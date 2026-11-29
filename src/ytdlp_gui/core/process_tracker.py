@@ -69,6 +69,7 @@ class ProcessTracker:
     def __init__(self):
         self._lock = threading.Lock()
         self._shutting_down = False
+        self._maintenance = False
         self._active: Dict[subprocess.Popen, Dict] = {}
         self._terminated_procs: Set[subprocess.Popen] = set()
 
@@ -76,6 +77,11 @@ class ProcessTracker:
     def shutting_down(self) -> bool:
         with self._lock:
             return self._shutting_down
+
+    @property
+    def in_maintenance(self) -> bool:
+        with self._lock:
+            return self._maintenance
 
     def spawn(
         self,
@@ -87,11 +93,13 @@ class ProcessTracker:
     ) -> subprocess.Popen:
         """
         Atomically check shutdown & cancellation, launch subprocess, and register it.
-        Raises ProcessCancelled if shutting down or cancel_event is set.
+        Raises ProcessCancelled if shutting down, in maintenance, or cancel_event is set.
         """
         with self._lock:
             if self._shutting_down:
                 raise ProcessCancelled("ProcessTracker is shutting down")
+            if self._maintenance:
+                raise ProcessCancelled("ProcessTracker is in maintenance mode")
             if cancel_event is not None and cancel_event.is_set():
                 raise ProcessCancelled("Process has already been cancelled")
 
@@ -142,6 +150,31 @@ class ProcessTracker:
 
         for proc in procs_to_kill:
             kill_process_tree(proc)
+
+    def begin_maintenance(self) -> None:
+        """
+        Set maintenance flag, signal events, and terminate all active processes outside lock.
+        Subsequent spawn calls will raise ProcessCancelled while in maintenance.
+        """
+        procs_to_kill: List[subprocess.Popen] = []
+        with self._lock:
+            self._maintenance = True
+            for proc, info in list(self._active.items()):
+                procs_to_kill.append(proc)
+                setattr(proc, "_tracker_terminated", True)
+                self._terminated_procs.add(proc)
+                evt = info.get("cancel_event")
+                if evt is not None:
+                    evt.set()
+            self._active.clear()
+
+        for proc in procs_to_kill:
+            kill_process_tree(proc)
+
+    def end_maintenance(self) -> None:
+        """Clear maintenance flag. Does not revive a shutdown tracker."""
+        with self._lock:
+            self._maintenance = False
 
     def shutdown(self) -> None:
         """

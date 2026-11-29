@@ -265,13 +265,16 @@ def test_cover_degradation_on_failure(
         embed_thumbnail=True,
     )
 
+    time.sleep(0.05)
     deadline = time.time() + 5.0
     while time.time() < deadline:
-        item = dm.get_download_item(item_id)
-        if item and item.status in (DownloadStatus.COMPLETED, DownloadStatus.FAILED):
+        if item_id not in dm.active_downloads and len(call_attempts) > 0:
             break
         time.sleep(0.05)
 
+    assert item_id not in dm.active_downloads
+    item = dm.get_download_item(item_id)
+    assert item is not None
     assert item.status == DownloadStatus.COMPLETED
     assert item.status_note == "封面未嵌入"
     assert len(call_attempts) == 2

@@ -141,8 +141,8 @@ def walk_visible_subtrees(widget: Any):
         yield from walk_visible_subtrees(child)
 
 
-def _start_watchdog(timeout_seconds: int = 240) -> None:
-    """Set 240-second fail-safe watchdog timer."""
+def _start_watchdog(timeout_seconds: int = 360) -> None:
+    """Set 360-second fail-safe watchdog timer."""
     def _timeout_exit():
         time.sleep(timeout_seconds)
         print(f"\n[WATCHDOG] 執行超過 {timeout_seconds} 秒，強制終止。", file=sys.stderr)
@@ -2506,9 +2506,1008 @@ def check_behavior_library_new_row_truncated_without_resize(
     return failures
 
 
+def is_descendant_of(w: Any, ancestor: Any) -> bool:
+    """Check if widget w is a descendant of ancestor."""
+    curr = getattr(w, "master", None)
+    while curr is not None:
+        if curr is ancestor:
+            return True
+        curr = getattr(curr, "master", None)
+    return False
+
+
+def _get_card_for_settings_target(settings_view: Any, widget: Any) -> Optional[Any]:
+    """Find the top-level card containing the given settings widget."""
+    cards = [
+        getattr(settings_view, "preferences_card", None),
+        getattr(settings_view, "update_card", None),
+        getattr(settings_view, "engine_card", None),
+        getattr(settings_view, "folder_card", None),
+        getattr(settings_view, "diagnostics_card", None),
+    ]
+    cards = [c for c in cards if c is not None]
+    if widget in cards:
+        return widget
+    curr = widget
+    while curr is not None and curr is not settings_view and curr is not getattr(settings_view, "master", None):
+        if curr in cards:
+            return curr
+        curr = getattr(curr, "master", None)
+    return None
+
+
+def _scroll_settings_card_into_view(settings_view: Any, card: Any) -> None:
+    """Scroll the given card to the top of settings_view scrollable viewport."""
+    canvas = getattr(settings_view, "_parent_canvas", None)
+    if canvas is None:
+        return
+    settings_view.update_idletasks()
+    bbox = canvas.bbox("all")
+    if not bbox:
+        return
+    total_h = bbox[3] - bbox[1]
+    if total_h <= 0:
+        return
+    card_y = card.winfo_y()
+    fraction = max(0.0, min(1.0, (card_y - 8) / float(total_h)))
+    canvas.yview_moveto(fraction)
+    settings_view.update_idletasks()
+
+
+class FakeUpdateChecker:
+    def __init__(self, frozen: bool = True):
+        self.frozen_val = frozen
+        self.releases_page_url = "https://github.com/example/repo/releases/tag/v9.9.9"
+        self.repo = "DreamOver9183/EzMusicDL"
+        self.download_calls: List[Any] = []
+        self.apply_calls: List[Any] = []
+        self.download_result = {"ok": True, "staged_dir": "/tmp/fake_staged"}
+        self.apply_result = True
+        self.check_result: Optional[dict] = None
+
+    def is_frozen(self) -> bool:
+        return self.frozen_val
+
+    def check(self, force: bool = False) -> dict:
+        if self.check_result is not None:
+            return self.check_result
+        return {
+            "available": True,
+            "latest_version": "9.9.9",
+            "release_url": self.releases_page_url,
+            "assets": [{"name": "EasyMusicDL.zip", "browser_download_url": "https://example.com/dl.zip"}],
+        }
+
+    def download_update(self, info, progress_callback=None) -> dict:
+        self.download_calls.append(info)
+        if progress_callback:
+            progress_callback("下載中 50%", 0.5)
+        return self.download_result
+
+    def apply_update(self, prepared) -> bool:
+        self.apply_calls.append(prepared)
+        return self.apply_result
+
+
+def check_behavior_settings_preferences(app: Any) -> List[Tuple[str, str, str, str]]:
+    """Behavior 1: Preference changes update settings_manager and parse view reflects new format and cover."""
+    failures: List[Tuple[str, str, str, str]] = []
+    if app.settings_controller.is_updating or app.settings_controller.repair_state == "repairing":
+        failures.append(
+            (
+                "行為檢查",
+                "settings",
+                "premise_state",
+                f"前提失敗: is_updating={app.settings_controller.is_updating}, repair_state={app.settings_controller.repair_state}",
+            )
+        )
+        return failures
+
+    app.show_page("settings")
+    _pump_events(app.root, 0.2)
+
+    # 1. Concurrent downloads: set to 2
+    app.settings_view.concurrent_btn_2.invoke()
+    _pump_events(app.root, 0.2)
+    if app.settings_manager.get("max_concurrent_downloads") != 2:
+        failures.append(
+            (
+                "行為檢查",
+                "settings",
+                "preferences_concurrent",
+                f"max_concurrent_downloads 為 {app.settings_manager.get('max_concurrent_downloads')}，預期 2",
+            )
+        )
+    if app.download_manager.max_concurrent_downloads != 2:
+        failures.append(
+            (
+                "行為檢查",
+                "settings",
+                "preferences_concurrent",
+                f"download_manager.max_concurrent_downloads 為 {app.download_manager.max_concurrent_downloads}，預期 2",
+            )
+        )
+
+    # 2. Default format: set to "M4A"
+    app.settings_view.format_btn_m4a.invoke()
+    _pump_events(app.root, 0.2)
+    if app.settings_manager.get("default_audio_format") != "m4a":
+        failures.append(
+            (
+                "行為檢查",
+                "settings",
+                "preferences_format",
+                f"default_audio_format 為 {app.settings_manager.get('default_audio_format')}，預期 m4a",
+            )
+        )
+
+    # 3. Embed cover: toggle value
+    orig_embed = app.settings_controller.get_embed_cover()
+    target_embed = not orig_embed
+    sw = app.settings_view.cover_switch
+    if target_embed:
+        sw.select()
+    else:
+        sw.deselect()
+    app.settings_view._on_cover_switch_toggled()
+    _pump_events(app.root, 0.2)
+    if app.settings_controller.get_embed_cover() != target_embed:
+        failures.append(
+            (
+                "行為檢查",
+                "settings",
+                "preferences_embed_cover",
+                f"embed_cover 為 {app.settings_controller.get_embed_cover()}，預期 {target_embed}",
+            )
+        )
+
+    # 4. Switch to parse page and verify sync
+    app.show_page("parse")
+    _pump_events(app.root, 0.3)
+    cur_fmt = app.parse_view.get_format_key()
+    if cur_fmt != "m4a":
+        failures.append(
+            (
+                "行為檢查",
+                "parse",
+                "preferences_sync_format",
+                f"解析頁格式為 '{cur_fmt}'，預期 m4a",
+            )
+        )
+    parse_sw = app.parse_view.cover_switch
+    cur_sw = bool(parse_sw.get())
+    if cur_sw != target_embed:
+        failures.append(
+            (
+                "行為檢查",
+                "parse",
+                "preferences_sync_cover",
+                f"解析頁封面開關為 {cur_sw}，預期 {target_embed}",
+            )
+        )
+
+    # 5. Item 16:
+    # (a) 解析頁點另一個格式後 default_audio_format 不變
+    app.parse_view._on_format_selected("opus")
+    if app.settings_manager.get("default_audio_format") != "m4a":
+        failures.append(
+            (
+                "行為檢查",
+                "parse",
+                "preferences_parse_format_no_change_default",
+                f"解析頁改格式後 default_audio_format 變為 '{app.settings_manager.get('default_audio_format')}'，預期維持 m4a",
+            )
+        )
+
+    # (b) 切去設定頁再切回解析頁，解析頁仍是剛選的格式 (opus)
+    app.show_page("settings")
+    _pump_events(app.root, 0.2)
+    app.show_page("parse")
+    _pump_events(app.root, 0.2)
+    if app.parse_view.get_format_key() != "opus":
+        failures.append(
+            (
+                "行為檢查",
+                "parse",
+                "preferences_parse_format_retained",
+                f"切回解析頁後格式為 '{app.parse_view.get_format_key()}'，預期仍為 opus",
+            )
+        )
+
+    # (c) 在設定頁改預設格式後切回解析頁，解析頁套用新預設 (mp3_320)
+    app.show_page("settings")
+    _pump_events(app.root, 0.2)
+    app.settings_view.format_btn_mp3.invoke()
+    _pump_events(app.root, 0.2)
+    app.show_page("parse")
+    _pump_events(app.root, 0.2)
+    if app.parse_view.get_format_key() != "mp3_320":
+        failures.append(
+            (
+                "行為檢查",
+                "parse",
+                "preferences_parse_format_adopts_new_default",
+                f"設定頁改預設後切回解析頁格式為 '{app.parse_view.get_format_key()}'，預期套用新預設 mp3_320",
+            )
+        )
+
+    # (d) 封面開關維持雙向檢查：在解析頁切換封面開關，設定頁反映
+    rev_cover = not bool(app.parse_view.cover_switch.get())
+    if rev_cover:
+        app.parse_view.cover_switch.select()
+    else:
+        app.parse_view.cover_switch.deselect()
+    app.parse_view._on_cover_switch_toggled()
+
+    app.show_page("settings")
+    _pump_events(app.root, 0.2)
+    if app.settings_controller.get_embed_cover() != rev_cover:
+        failures.append(
+            (
+                "行為檢查",
+                "settings",
+                "preferences_cover_reverse_sync",
+                f"解析頁改封面後設定頁 controller 為 {app.settings_controller.get_embed_cover()}，預期 {rev_cover}",
+            )
+        )
+    if bool(app.settings_view.cover_switch.get()) != rev_cover:
+        failures.append(
+            (
+                "行為檢查",
+                "settings",
+                "preferences_cover_reverse_sync_view",
+                f"解析頁改封面後設定頁 switch 為 {bool(app.settings_view.cover_switch.get())}，預期 {rev_cover}",
+            )
+        )
+
+    return failures
+
+
+def check_behavior_settings_update(
+    app: Any, fake_root: Path
+) -> List[Tuple[str, str, str, str]]:
+    """Behavior 2: Update check & apply: confirmation, cancel, apply flow, failure retry, and source mode."""
+    failures: List[Tuple[str, str, str, str]] = []
+    if app.settings_controller.is_updating or app.settings_controller.repair_state == "repairing":
+        failures.append(
+            (
+                "行為檢查",
+                "settings",
+                "premise_state",
+                f"前提失敗: is_updating={app.settings_controller.is_updating}, repair_state={app.settings_controller.repair_state}",
+            )
+        )
+        return failures
+
+    app.show_page("settings")
+    _pump_events(app.root, 0.2)
+
+    orig_uc = app.settings_controller.update_checker
+    fake_uc = FakeUpdateChecker(frozen=True)
+    app.settings_controller.update_checker = fake_uc
+
+    exit_calls: List[Any] = []
+    app.settings_view.on_exit_for_update = lambda: exit_calls.append(True)
+
+    from ytdlp_gui.core.download_manager import DownloadItem, DownloadStatus
+    dummy_item = DownloadItem(
+        id="update_check_dummy_0001",
+        status=DownloadStatus.DOWNLOADING,
+        title="Active Downloading Item",
+        url="https://youtube.com/watch?v=upd001",
+    )
+    with app.download_manager.queue_lock:
+        app.download_manager.download_queue.append(dummy_item)
+
+    try:
+        new_info = {
+            "available": True,
+            "latest_version": "9.9.9",
+            "release_url": fake_uc.releases_page_url,
+            "assets": [{"name": "EasyMusicDL.zip", "browser_download_url": "https://example.com/dl.zip"}],
+        }
+        app.settings_controller.set_update_info(new_info)
+        _pump_events(app.root, 0.3)
+
+        confirm_msgs: List[str] = []
+        app.settings_view.ask_yes_no = lambda title, msg: (
+            confirm_msgs.append(msg),
+            False,
+        )[1]
+
+        app.settings_view.apply_app_update_btn.invoke()
+        _pump_events(app.root, 0.3)
+
+        if not confirm_msgs:
+            failures.append(("行為檢查", "settings", "update_confirm", "未跳出確認訊息框"))
+        else:
+            msg = confirm_msgs[-1]
+            if "9.9.9" not in msg:
+                failures.append(
+                    ("行為檢查", "settings", "update_confirm_version", f"確認訊息未含目標版本: '{msg}'")
+                )
+            if "1 首" not in msg or "更新時將會先中止下載" not in msg:
+                failures.append(
+                    ("行為檢查", "settings", "update_confirm_active", f"確認訊息未含下載中數量(1 首)或中止提示(更新時將會先中止下載): '{msg}'")
+                )
+
+        if len(fake_uc.download_calls) != 0:
+            failures.append(
+                ("行為檢查", "settings", "update_reject_download", f"使用者拒絕但仍呼叫了 download_update ({len(fake_uc.download_calls)} 次)")
+            )
+
+        app.settings_view.ask_yes_no = lambda title, msg: True
+        app.settings_view.apply_app_update_btn.invoke()
+
+        start_t = time.time()
+        while time.time() - start_t < 2.5:
+            _pump_events(app.root, 0.05)
+            if len(fake_uc.apply_calls) > 0 and len(exit_calls) > 0:
+                break
+
+        if len(fake_uc.download_calls) != 1:
+            failures.append(
+                ("行為檢查", "settings", "update_accept_download", f"download_update 被呼叫 {len(fake_uc.download_calls)} 次，預期 1 次")
+            )
+        if len(fake_uc.apply_calls) != 1:
+            failures.append(
+                ("行為檢查", "settings", "update_accept_apply", f"apply_update 被呼叫 {len(fake_uc.apply_calls)} 次，預期 1 次")
+            )
+        if len(exit_calls) != 1:
+            failures.append(
+                ("行為檢查", "settings", "update_accept_exit", f"on_exit_for_update 被呼叫 {len(exit_calls)} 次，預期 1 次")
+            )
+
+        # 模擬更新套用成功後的退出：真實程式此時已結束，工具中需手動重設 _updating，避免阻擋後續情境
+        app.settings_controller._updating = False
+
+        # Download failure
+        fake_uc.download_result = {"ok": False, "error": "假下載失敗訊息"}
+        app.settings_controller.set_update_info(new_info)
+        _pump_events(app.root, 0.2)
+
+        app.settings_view.apply_app_update_btn.invoke()
+        start_t = time.time()
+        while time.time() - start_t < 2.0:
+            _pump_events(app.root, 0.05)
+            if not app.settings_controller.is_updating:
+                break
+
+        _pump_events(app.root, 0.2)
+        err_txt = app.settings_view.update_msg_lbl.cget("text")
+        if "假下載失敗訊息" not in err_txt:
+            failures.append(
+                ("行為檢查", "settings", "update_fail_msg", f"下載失敗訊息為 '{err_txt}'，預期包含 '假下載失敗訊息'")
+            )
+        btn_txt = app.settings_view.apply_app_update_btn.cget("text")
+        if "重試" not in btn_txt and "下載並更新" not in btn_txt:
+            failures.append(
+                ("行為檢查", "settings", "update_fail_retry", f"下載失敗後按鈕文字為 '{btn_txt}'，預期可重試")
+            )
+
+        # Source mode
+        fake_uc.frozen_val = False
+        open_url_calls: List[str] = []
+        app.settings_view.open_url = lambda url: open_url_calls.append(url)
+        app.settings_controller.set_update_info(new_info)
+        _pump_events(app.root, 0.2)
+
+        app.settings_view.apply_app_update_btn.invoke()
+        _pump_events(app.root, 0.2)
+
+        if not open_url_calls or open_url_calls[-1] != new_info["release_url"]:
+            failures.append(
+                ("行為檢查", "settings", "update_source_open_url", f"原始碼模式未開啟發佈頁面: {open_url_calls}")
+            )
+
+    finally:
+        app.settings_controller.update_checker = orig_uc
+        with app.download_manager.queue_lock:
+            if dummy_item in app.download_manager.download_queue:
+                app.download_manager.download_queue.remove(dummy_item)
+
+    return failures
+
+
+def check_behavior_settings_repair_order(app: Any) -> List[Tuple[str, str, str, str]]:
+    """Behavior 3: Engine repair: prompt when busy; rejection skips pause; acceptance executes order correctly."""
+    failures: List[Tuple[str, str, str, str]] = []
+    if app.settings_controller.is_updating or app.settings_controller.repair_state == "repairing":
+        failures.append(
+            (
+                "行為檢查",
+                "settings",
+                "premise_state",
+                f"前提失敗: is_updating={app.settings_controller.is_updating}, repair_state={app.settings_controller.repair_state}",
+            )
+        )
+        return failures
+
+    app.show_page("settings")
+    _pump_events(app.root, 0.2)
+
+    from ytdlp_gui.core.download_manager import DownloadItem, DownloadStatus
+    busy_item = DownloadItem(
+        id="repair_order_dummy_0001",
+        status=DownloadStatus.DOWNLOADING,
+        title="Busy Repair Item",
+        url="https://youtube.com/watch?v=rep001",
+    )
+    with app.download_manager.queue_lock:
+        app.download_manager.download_queue.append(busy_item)
+
+    busy_cnt, _ = app.settings_controller.busy_summary()
+    if busy_cnt == 0:
+        failures.append(("行為檢查", "settings", "repair_busy_premise", "前提失敗: busy_summary 下載數為 0"))
+
+    call_order: List[str] = []
+    ask_msgs: List[str] = []
+    app.settings_view.ask_yes_no = lambda title, msg: (
+        ask_msgs.append(msg),
+        False,
+    )[1]
+
+    orig_pause = app.download_manager.pause_for_maintenance
+    orig_resume = app.download_manager.resume_after_maintenance
+    orig_blocked = app.workbench_controller.set_blocked
+    orig_bootstrap = app.settings_controller._bootstrap
+
+    app.download_manager.pause_for_maintenance = lambda: (
+        call_order.append("paused"),
+        orig_pause(),
+    )[1]
+    app.download_manager.resume_after_maintenance = lambda: (
+        call_order.append("resumed"),
+        orig_resume(),
+    )[1]
+    app.workbench_controller.set_blocked = lambda reason: (
+        call_order.append("blocked" if reason is not None else "unblocked"),
+        orig_blocked(reason),
+    )[1]
+
+    def _mock_bootstrap(progress_callback=None, force_update=True, downloads_dir=None):
+        call_order.append("bootstrap")
+        from ytdlp_gui.core.binary_manager import BootstrapReport
+        return BootstrapReport(ok=True, error_message="")
+
+    app.settings_controller._bootstrap = _mock_bootstrap
+
+    try:
+        app.settings_view.repair_btn.invoke()
+        _pump_events(app.root, 0.3)
+
+        if not ask_msgs:
+            failures.append(("行為檢查", "settings", "repair_busy_ask", "忙碌時按修復未彈出確認對話框"))
+        else:
+            if "暫停" not in ask_msgs[-1]:
+                failures.append(
+                    ("行為檢查", "settings", "repair_busy_ask_msg", f"確認對話框未提及暫停: '{ask_msgs[-1]}'")
+                )
+
+        if "paused" in call_order or "bootstrap" in call_order:
+            failures.append(
+                ("行為檢查", "settings", "repair_reject_pause", f"拒絕修復但仍執行了暫停或修復: {call_order}")
+            )
+
+        call_order.clear()
+        app.settings_view.ask_yes_no = lambda title, msg: True
+
+        app.settings_view.repair_btn.invoke()
+
+        start_t = time.time()
+        while time.time() - start_t < 3.0:
+            _pump_events(app.root, 0.05)
+            if app.settings_controller.repair_state != "repairing" and "unblocked" in call_order:
+                break
+
+        _pump_events(app.root, 0.2)
+
+        if "bootstrap" not in call_order:
+            failures.append(("行為檢查", "settings", "repair_order", f"bootstrap 未被呼叫: {call_order}"))
+        else:
+            b_idx = call_order.index("bootstrap")
+            blocked_indices = [i for i, x in enumerate(call_order) if x == "blocked"]
+            paused_indices = [i for i, x in enumerate(call_order) if x == "paused"]
+            resumed_indices = [i for i, x in enumerate(call_order) if x == "resumed"]
+            unblocked_indices = [i for i, x in enumerate(call_order) if x == "unblocked"]
+
+            if not blocked_indices or blocked_indices[0] > b_idx:
+                failures.append(
+                    ("行為檢查", "settings", "repair_order_blocked", f"封鎖解析未在 bootstrap 之前呼叫: {call_order}")
+                )
+            if not paused_indices or paused_indices[0] > b_idx:
+                failures.append(
+                    ("行為檢查", "settings", "repair_order_paused", f"暫停下載未在 bootstrap 之前呼叫: {call_order}")
+                )
+            if not resumed_indices or resumed_indices[-1] < b_idx:
+                failures.append(
+                    ("行為檢查", "settings", "repair_order_resumed", f"恢復下載未在 bootstrap 之後呼叫: {call_order}")
+                )
+            if not unblocked_indices or unblocked_indices[-1] < b_idx:
+                failures.append(
+                    ("行為檢查", "settings", "repair_order_unblocked", f"解除封鎖未在 bootstrap 之後呼叫: {call_order}")
+                )
+
+    finally:
+        app.download_manager.pause_for_maintenance = orig_pause
+        app.download_manager.resume_after_maintenance = orig_resume
+        app.workbench_controller.set_blocked = orig_blocked
+        app.settings_controller._bootstrap = orig_bootstrap
+        with app.download_manager.queue_lock:
+            if busy_item in app.download_manager.download_queue:
+                app.download_manager.download_queue.remove(busy_item)
+
+    return failures
+
+
+def check_behavior_settings_save_folder(
+    app: Any, tmp_path: Path, fake_downloads: Path
+) -> List[Tuple[str, str, str, str]]:
+    """Behavior 4: Save folder change: unwritable keeps setting with error; writable updates setting and invokes callback."""
+    failures: List[Tuple[str, str, str, str]] = []
+    if app.settings_controller.is_updating or app.settings_controller.repair_state == "repairing":
+        failures.append(
+            (
+                "行為檢查",
+                "settings",
+                "premise_state",
+                f"前提失敗: is_updating={app.settings_controller.is_updating}, repair_state={app.settings_controller.repair_state}",
+            )
+        )
+        return failures
+
+    app.show_page("settings")
+    _pump_events(app.root, 0.2)
+
+    orig_dir = app.settings_manager.get("output_directory")
+
+    unwritable_path = str(tmp_path / "unwritable_folder_test")
+    app.settings_view.ask_directory = lambda **kwargs: unwritable_path
+
+    orig_check = app.settings_controller._writable_check
+    app.settings_controller._writable_check = lambda p: (
+        False if "unwritable" in str(p) else orig_check(p)
+    )
+
+    app.settings_view.change_folder_btn.invoke()
+    _pump_events(app.root, 0.2)
+
+    cur_dir = app.settings_manager.get("output_directory")
+    if cur_dir != orig_dir:
+        failures.append(
+            ("行為檢查", "settings", "folder_unwritable_setting", f"不可寫資料夾修改了原設定: {cur_dir} != {orig_dir}")
+        )
+
+    msg = app.settings_view.folder_msg_lbl.cget("text")
+    if not msg or "沒有寫入權限" not in msg:
+        failures.append(
+            ("行為檢查", "settings", "folder_unwritable_msg", f"不可寫資料夾訊息為 '{msg}'，預期包含 '沒有寫入權限'")
+        )
+
+    writable_dir = tmp_path / "valid_new_downloads"
+    writable_dir.mkdir(parents=True, exist_ok=True)
+    writable_path = str(writable_dir)
+
+    path_changed_calls: List[str] = []
+    orig_on_path_changed = app.settings_view.on_path_changed
+    app.settings_view.on_path_changed = lambda p: (
+        path_changed_calls.append(p),
+        orig_on_path_changed(p) if orig_on_path_changed else None,
+    )
+
+    app.settings_view.ask_directory = lambda **kwargs: writable_path
+    app.settings_view.change_folder_btn.invoke()
+    _pump_events(app.root, 0.3)
+
+    cur_dir2 = app.settings_manager.get("output_directory")
+    if cur_dir2 != writable_path:
+        failures.append(
+            ("行為檢查", "settings", "folder_writable_setting", f"可寫資料夾設定未更新: {cur_dir2} != {writable_path}")
+        )
+
+    if not path_changed_calls or path_changed_calls[-1] != writable_path:
+        failures.append(
+            ("行為檢查", "settings", "folder_writable_callback", f"on_path_changed 未被呼叫或路徑不符: {path_changed_calls}")
+        )
+
+    app.settings_manager.set("output_directory", str(fake_downloads))
+    app.settings_view.on_path_changed = orig_on_path_changed
+    app.settings_controller._writable_check = orig_check
+    app.settings_view.on_show()
+    _pump_events(app.root, 0.2)
+
+    return failures
+
+
+def check_behavior_settings_diagnostics(
+    app: Any, shell_calls: Dict[str, List[Any]]
+) -> List[Tuple[str, str, str, str]]:
+    """Behavior 5: Diagnostics: fake clipboard receives text with Cookie; open logs calls open_folder."""
+    failures: List[Tuple[str, str, str, str]] = []
+    if app.settings_controller.is_updating or app.settings_controller.repair_state == "repairing":
+        failures.append(
+            (
+                "行為檢查",
+                "settings",
+                "premise_state",
+                f"前提失敗: is_updating={app.settings_controller.is_updating}, repair_state={app.settings_controller.repair_state}",
+            )
+        )
+        return failures
+
+    app.show_page("settings")
+    _pump_events(app.root, 0.2)
+
+    clipboard_texts: List[str] = []
+    app.settings_view.write_clipboard = lambda txt: clipboard_texts.append(txt)
+
+    app.settings_view.copy_diag_btn.invoke()
+
+    start_t = time.time()
+    while time.time() - start_t < 2.0:
+        _pump_events(app.root, 0.05)
+        if clipboard_texts:
+            break
+
+    if not clipboard_texts:
+        failures.append(("行為檢查", "settings", "copy_report_clipboard", "點擊複製診斷紀錄後剪貼簿未收到文字"))
+    else:
+        text = clipboard_texts[-1]
+        if "Cookie" not in text:
+            failures.append(
+                ("行為檢查", "settings", "copy_report_cookie", f"診斷紀錄文字未包含 'Cookie': '{text[:200]}'")
+            )
+
+    msg = app.settings_view.diag_msg_lbl.cget("text")
+    if "已複製診斷紀錄至剪貼簿" not in msg:
+        failures.append(
+            ("行為檢查", "settings", "copy_report_msg", f"診斷卡訊息為 '{msg}'，預期包含 '已複製診斷紀錄至剪貼簿'")
+        )
+
+    shell_calls["open_folder"].clear()
+    app.settings_view.open_logs_btn.invoke()
+    _pump_events(app.root, 0.2)
+
+    if not shell_calls["open_folder"]:
+        failures.append(("行為檢查", "settings", "open_logs_action", "開啟紀錄資料夾按鈕未呼叫 open_folder"))
+
+    return failures
+
+
+def check_behavior_settings_delay_no_freeze(
+    app: Any, fake_root: Path
+) -> List[Tuple[str, str, str, str]]:
+    """Behavior 6: 3-second delayed engine query does not block 100ms after timers."""
+    failures: List[Tuple[str, str, str, str]] = []
+    if app.settings_controller.is_updating or app.settings_controller.repair_state == "repairing":
+        failures.append(
+            (
+                "行為檢查",
+                "settings",
+                "premise_state",
+                f"前提失敗: is_updating={app.settings_controller.is_updating}, repair_state={app.settings_controller.repair_state}",
+            )
+        )
+        return failures
+
+    ticks: List[float] = []
+    last_tick = [time.time()]
+    running = [True]
+
+    def _tick():
+        now = time.time()
+        ticks.append(now - last_tick[0])
+        last_tick[0] = now
+        if running[0]:
+            try:
+                app.root.after(100, _tick)
+            except Exception:
+                pass
+
+    app.root.after(100, _tick)
+
+    orig_status = app.settings_controller._engine_status
+    delayed_called = [False]
+
+    def _delayed_engine():
+        delayed_called[0] = True
+        time.sleep(3.0)
+        return {
+            "bin_dir": str(fake_root / "bin"),
+            "ytdlp": "2024.03.10",
+            "ffmpeg": "6.0",
+            "deno": "1.40.0",
+        }
+
+    app.settings_controller._engine_status = _delayed_engine
+
+    try:
+        app.show_page("settings")
+        _pump_events(app.root, 0.1)
+        app.settings_controller.refresh_engine_status()
+
+        if app.settings_controller.engine_status_state != "checking":
+            failures.append(
+                (
+                    "行為檢查",
+                    "settings",
+                    "delay_checking_state",
+                    f"進入量測迴圈前狀態為 '{app.settings_controller.engine_status_state}'，預期 checking",
+                )
+            )
+
+        start_t = time.time()
+        while time.time() - start_t < 3.8:
+            _pump_events(app.root, 0.05)
+            if app.settings_controller.engine_status_state != "checking":
+                break
+
+        running[0] = False
+
+        if not delayed_called[0]:
+            failures.append(
+                ("行為檢查", "settings", "delay_engine_called", "假查詢函式並未被呼叫")
+            )
+        if app.settings_controller.engine_status_state != "ready":
+            failures.append(
+                (
+                    "行為檢查",
+                    "settings",
+                    "delay_ready_state",
+                    f"延遲查詢結束後狀態為 '{app.settings_controller.engine_status_state}'，預期 ready",
+                )
+            )
+
+        if len(ticks) < 20:
+            failures.append(
+                ("行為檢查", "settings", "delay_ticks_count", f"查詢期間計時器執行次數 {len(ticks)} < 20")
+            )
+        intervals = ticks[1:]
+        max_interval = max(intervals) if intervals else 0.0
+        if max_interval > 0.5:
+            failures.append(
+                ("行為檢查", "settings", "delay_no_freeze", f"計時器最大間隔 {max_interval:.3f}s > 0.5s")
+            )
+
+    finally:
+        running[0] = False
+        app.settings_controller._engine_status = orig_status
+
+    return failures
+
+
+def check_behavior_settings_banner_navigation(app: Any) -> List[Tuple[str, str, str, str]]:
+    """Behavior 7: Update banner '前往更新' navigates to settings view."""
+    failures: List[Tuple[str, str, str, str]] = []
+    if app.settings_controller.is_updating or app.settings_controller.repair_state == "repairing":
+        failures.append(
+            (
+                "行為檢查",
+                "settings",
+                "premise_state",
+                f"前提失敗: is_updating={app.settings_controller.is_updating}, repair_state={app.settings_controller.repair_state}",
+            )
+        )
+        return failures
+
+    app.show_page("parse")
+    _pump_events(app.root, 0.2)
+
+    app._on_manual_update_checked({"available": True, "latest_version": "9.9.9"})
+    _pump_events(app.root, 0.3)
+
+    if not app.update_banner.winfo_ismapped():
+        failures.append(("行為檢查", "banner", "banner_mapped", "手動更新檢測後橫幅未顯示"))
+        return failures
+
+    app.action_btn.invoke()
+    _pump_events(app.root, 0.4)
+
+    if app.current_page != "settings":
+        failures.append(
+            ("行為檢查", "banner", "banner_navigation", f"點擊前往更新後頁面為 {app.current_page}，預期 settings")
+        )
+
+    if not app.settings_view.winfo_ismapped():
+        failures.append(
+            ("行為檢查", "banner", "banner_navigation_view", "點擊前往更新後 settings_view 未顯示")
+        )
+
+    app._dismiss_update_banner()
+    _pump_events(app.root, 0.2)
+
+    return failures
+
+
+def check_behavior_settings_scrolling(app: Any) -> List[Tuple[str, str, str, str]]:
+    """Behavior 8: Settings view scrollable height in 1020x660, moveto(1.0) and focus_update_card."""
+    failures: List[Tuple[str, str, str, str]] = []
+    if app.settings_controller.is_updating or app.settings_controller.repair_state == "repairing":
+        failures.append(
+            (
+                "行為檢查",
+                "settings",
+                "premise_state",
+                f"前提失敗: is_updating={app.settings_controller.is_updating}, repair_state={app.settings_controller.repair_state}",
+            )
+        )
+        return failures
+
+    app.root.geometry("1020x660")
+    app.show_page("settings")
+    _pump_events(app.root, 0.6)
+
+    canvas = getattr(app.settings_view, "_parent_canvas", None)
+    if canvas is None:
+        failures.append(("行為檢查", "settings", "scroll_canvas", "settings_view 找不到 _parent_canvas"))
+        return failures
+
+    bbox = canvas.bbox("all")
+    scroll_h = (bbox[3] - bbox[1]) if bbox else 0
+    vis_h = canvas.winfo_height()
+
+    # 1. 捲動範圍高度大於可視高度
+    if scroll_h <= vis_h:
+        failures.append(
+            (
+                "行為檢查",
+                "settings",
+                "scrollable_height",
+                f"設定頁捲動範圍高度 {scroll_h} 未大於可視高度 {vis_h}",
+            )
+        )
+
+    # 2. _parent_canvas.yview_moveto(1.0) 後 yview() 的起點大於 0、終點約為 1
+    canvas.yview_moveto(1.0)
+    _pump_events(app.root, 0.4)
+    y_start, y_end = canvas.yview()
+    if y_start <= 0:
+        failures.append(
+            (
+                "行為檢查",
+                "settings",
+                "scroll_yview_start",
+                f"yview 起點 {y_start} <= 0",
+            )
+        )
+    if abs(y_end - 1.0) >= 0.05:
+        failures.append(
+            (
+                "行為檢查",
+                "settings",
+                "scroll_yview_end",
+                f"yview 終點 {y_end} 未接近 1.0",
+            )
+        )
+
+    # 診斷卡完整落在可視範圍內
+    diag_card = app.settings_view.diagnostics_card
+    cy_top = diag_card.winfo_rooty() - canvas.winfo_rooty()
+    cy_bottom = cy_top + diag_card.winfo_height()
+    if cy_top < -2 or cy_bottom > vis_h + 4:
+        failures.append(
+            (
+                "行為檢查",
+                "settings",
+                "diag_card_in_view",
+                f"捲到底部後診斷卡未完整落在可視範圍內: top={cy_top}, bottom={cy_bottom}, vis_h={vis_h}",
+            )
+        )
+
+    # 3. 「前往更新」後更新卡落在可視範圍內
+    app.settings_view.focus_update_card()
+    _pump_events(app.root, 0.4)
+    update_card = app.settings_view.update_card
+    uy_top = update_card.winfo_rooty() - canvas.winfo_rooty()
+    uy_bottom = uy_top + update_card.winfo_height()
+    if uy_top < -2 or uy_top >= vis_h:
+        failures.append(
+            (
+                "行為檢查",
+                "settings",
+                "update_card_in_view",
+                f"focus_update_card 後更新卡未落在可視範圍內: top={uy_top}, vis_h={vis_h}",
+            )
+        )
+
+    return failures
+
+
+def check_behavior_settings_manual_update_check(app: Any) -> List[Tuple[str, str, str, str]]:
+    """Behavior 9: Manual update check button toggles update banner visibility via on_update_checked callback."""
+    failures: List[Tuple[str, str, str, str]] = []
+    if app.settings_controller.is_updating or app.settings_controller.repair_state == "repairing":
+        failures.append(
+            (
+                "行為檢查",
+                "settings",
+                "premise_state",
+                f"前提失敗: is_updating={app.settings_controller.is_updating}, repair_state={app.settings_controller.repair_state}",
+            )
+        )
+        return failures
+
+    # 檢查前斷言橫幅是收起的
+    if app.update_banner.winfo_manager() != "":
+        failures.append(
+            (
+                "行為檢查",
+                "banner",
+                "manual_check_banner_premise",
+                f"檢查前前提失敗: 更新橫幅未收起 (winfo_manager={app.update_banner.winfo_manager()!r})",
+            )
+        )
+        return failures
+
+    app.show_page("settings")
+    _pump_events(app.root, 0.2)
+
+    orig_uc = app.settings_controller.update_checker
+    fake_uc = FakeUpdateChecker(frozen=True)
+    app.settings_controller.update_checker = fake_uc
+
+    try:
+        # 1. 假 UpdateChecker.check 回傳有新版 -> 更新橫幅出現
+        fake_uc.check_result = {
+            "available": True,
+            "latest_version": "9.9.9",
+            "release_url": fake_uc.releases_page_url,
+            "assets": [{"name": "EasyMusicDL.zip", "browser_download_url": "https://example.com/dl.zip"}],
+        }
+        app.settings_view.check_app_update_btn.invoke()
+
+        start_t = time.time()
+        while time.time() - start_t < 2.0:
+            _pump_events(app.root, 0.05)
+            if not app.settings_controller.is_checking_update:
+                break
+
+        _pump_events(app.root, 0.3)
+        if app.update_banner.winfo_manager() == "":
+            failures.append(
+                (
+                    "行為檢查",
+                    "banner",
+                    "manual_check_banner_show",
+                    "手動檢查有新版時更新橫幅未出現",
+                )
+            )
+
+        # 2. 再次檢查回傳沒有新版 -> 橫幅收起
+        fake_uc.check_result = {
+            "available": False,
+            "latest_version": "1.0.0",
+        }
+        app.settings_view.check_app_update_btn.invoke()
+
+        start_t = time.time()
+        while time.time() - start_t < 2.0:
+            _pump_events(app.root, 0.05)
+            if not app.settings_controller.is_checking_update:
+                break
+
+        _pump_events(app.root, 0.3)
+        if app.update_banner.winfo_manager() != "":
+            failures.append(
+                (
+                    "行為檢查",
+                    "banner",
+                    "manual_check_banner_hide",
+                    "手動檢查無新版時更新橫幅未收起",
+                )
+            )
+
+    finally:
+        app.settings_controller.update_checker = orig_uc
+        app._dismiss_update_banner()
+        _pump_events(app.root, 0.1)
+
+    return failures
+
+
 def run_smoke_tests(screenshots_dir: Optional[Path] = None) -> int:
     """Execute full offline smoke verification suite."""
-    _start_watchdog(240)
+    _start_watchdog(360)
 
     # 1. Ensure repo src is at front of sys.path before any ytdlp_gui imports
     repo_src = (Path(__file__).resolve().parents[1] / "src").resolve()
@@ -2569,6 +3568,75 @@ def run_smoke_tests(screenshots_dir: Optional[Path] = None) -> int:
         )
 
         # 3. Mock external dependencies to forbid network/subprocesses
+        forbidden_calls: List[Tuple[str, Any, Any]] = []
+        subprocesses_started: List[Tuple[str, Any, Any]] = []
+
+        def _make_forbidden_guard(name: str):
+            def _guard(*args, **kwargs):
+                call_info = (name, args, kwargs)
+                forbidden_calls.append(call_info)
+                raise RuntimeError(f"ui_smoke: Forbidden call detected: {name}")
+            return _guard
+
+        import tkinter.messagebox as mb
+        mb.askyesno = _make_forbidden_guard("messagebox.askyesno")
+        mb.showerror = _make_forbidden_guard("messagebox.showerror")
+        mb.showinfo = _make_forbidden_guard("messagebox.showinfo")
+        mb.showwarning = _make_forbidden_guard("messagebox.showwarning")
+
+        import tkinter.filedialog as fd
+        fd.askdirectory = _make_forbidden_guard("filedialog.askdirectory")
+
+        import webbrowser
+        webbrowser.open = _make_forbidden_guard("webbrowser.open")
+
+        import tkinter as tk
+        tk.Misc.clipboard_clear = _make_forbidden_guard("tkinter.Misc.clipboard_clear")
+        tk.Misc.clipboard_append = _make_forbidden_guard("tkinter.Misc.clipboard_append")
+        orig_clipboard_get = getattr(tk.Misc, "clipboard_get", None)
+        tk.Misc.clipboard_get = lambda self: ""
+
+        import socket
+        socket_calls: List[Tuple[str, Any, Any]] = []
+
+        def _make_socket_guard(name: str):
+            def _guard(*args, **kwargs):
+                call_info = (name, args, kwargs)
+                socket_calls.append(call_info)
+                raise RuntimeError(f"ui_smoke: Forbidden socket call detected: {name}")
+            return _guard
+
+        orig_socket_connect = socket.socket.connect
+        orig_socket_connect_ex = socket.socket.connect_ex
+        orig_create_connection = socket.create_connection
+        orig_getaddrinfo = socket.getaddrinfo
+
+        socket.socket.connect = _make_socket_guard("socket.connect")
+        socket.socket.connect_ex = _make_socket_guard("socket.connect_ex")
+        socket.create_connection = _make_socket_guard("socket.create_connection")
+        socket.getaddrinfo = _make_socket_guard("socket.getaddrinfo")
+
+        if hasattr(os, "startfile"):
+            os.startfile = _make_forbidden_guard("os.startfile")
+
+        import subprocess
+        def _mock_subp_run(*args, **kwargs):
+            subprocesses_started.append(("run", args, kwargs))
+            raise RuntimeError(f"ui_smoke: Forbidden subprocess.run: {args}")
+
+        def _mock_subp_popen(*args, **kwargs):
+            subprocesses_started.append(("Popen", args, kwargs))
+            raise RuntimeError(f"ui_smoke: Forbidden subprocess.Popen: {args}")
+
+        subprocess.run = _mock_subp_run
+        subprocess.Popen = _mock_subp_popen
+
+        from ytdlp_gui.core import process_tracker
+        def _mock_tracker_spawn(*args, **kwargs):
+            subprocesses_started.append(("tracker.spawn", args, kwargs))
+            raise RuntimeError(f"ui_smoke: Forbidden process_tracker.spawn: {args}")
+        process_tracker.tracker.spawn = _mock_tracker_spawn
+
         from ytdlp_gui.core.update_checker import UpdateChecker
         UpdateChecker.check = lambda self, force=False: {"available": False}
 
@@ -2582,12 +3650,18 @@ def run_smoke_tests(screenshots_dir: Optional[Path] = None) -> int:
         ytdlp_wrapper.search_youtube = _mock_forbidden
         ytdlp_wrapper.extract_playlist_entries = _mock_forbidden
 
+        from ytdlp_gui.core.binary_manager import BootstrapReport
         bm_mod.get_engine_status = lambda: {
             "bin_dir": str(fake_root / "bin"),
             "ytdlp": "2024.03.10",
             "ffmpeg": "6.0 (正常)",
             "deno": "1.40.0",
         }
+        bm_mod.run_environment_bootstrap = (
+            lambda progress_callback=None, force_update=True, downloads_dir=None: BootstrapReport(
+                ok=True, ytdlp_ok=True, ffmpeg_ok=True, deno_ok=True
+            )
+        )
 
         from ytdlp_gui.core.download_manager import DownloadManager
         DownloadManager.start = lambda self: None
@@ -2715,9 +3789,53 @@ def run_smoke_tests(screenshots_dir: Optional[Path] = None) -> int:
         from ytdlp_gui.gui.window_geometry import get_logical_work_area
 
         app = YTDLPGUIApp()
+
+        # Item 20: Verify and inject mocks for all settings_view injected points
+        for attr_name in [
+            "ask_yes_no",
+            "ask_directory",
+            "open_url",
+            "write_clipboard",
+            "on_path_changed",
+            "on_exit_for_update",
+        ]:
+            assert hasattr(app.settings_view, attr_name), f"settings_view missing attribute '{attr_name}'"
+
+        mock_dialogs: Dict[str, Any] = {
+            "ask_yes_no_response": True,
+            "ask_directory_response": str(fake_downloads),
+            "clipboard": [],
+            "open_url": [],
+            "path_changed": [],
+            "exit_for_update": [],
+        }
+        app.settings_view.ask_yes_no = lambda title, msg: mock_dialogs["ask_yes_no_response"]
+        app.settings_view.ask_directory = lambda **kw: mock_dialogs["ask_directory_response"]
+        app.settings_view.open_url = lambda url: (mock_dialogs["open_url"].append(url), True)[1]
+        app.settings_view.write_clipboard = lambda txt: mock_dialogs["clipboard"].append(txt)
+        app.settings_view.on_path_changed = lambda p: mock_dialogs["path_changed"].append(p)
+        app.settings_view.on_exit_for_update = lambda: mock_dialogs["exit_for_update"].append(True)
+
         app.workbench_controller._parsers = FakeSmokeParsers()
         app.workbench_controller.submit("smoke candidates query")
         _pump_events(app.root, 0.4)
+
+        fake_engine_status_dict = {
+            "bin_dir": str(fake_root / "bin"),
+            "ytdlp": "2024.03.10",
+            "ffmpeg": "6.0 (正常)",
+            "deno": "1.40.0",
+        }
+        app.settings_controller._engine_status = lambda: fake_engine_status_dict
+
+        app.settings_controller._bootstrap = (
+            lambda progress_callback=None, force_update=True, downloads_dir=None: BootstrapReport(
+                ok=True, error_message=""
+            )
+        )
+        app.settings_controller._writable_check = (
+            lambda p: bool(p) and "unwritable" not in str(p).lower()
+        )
 
         scaling = 1.0
         try:
@@ -2815,6 +3933,25 @@ def run_smoke_tests(screenshots_dir: Optional[Path] = None) -> int:
                         )
                         if not ok_b:
                             failures.append((dim_key, page, target_name, f"音樂列不在捲動區可視範圍內: {b_reason}"))
+                    elif page == "settings" and (widget is app.settings_view or is_descendant_of(widget, app.settings_view)):
+                        card = _get_card_for_settings_target(app.settings_view, widget)
+                        if card is not None:
+                            _scroll_settings_card_into_view(app.settings_view, card)
+                            _pump_events(app.root, 0.05)
+                        scroll_container = getattr(
+                            app.settings_view, "_parent_canvas", app.settings_view
+                        )
+                        sc_w = scroll_container.winfo_width()
+                        sc_h = scroll_container.winfo_height()
+                        cx = widget.winfo_rootx() - scroll_container.winfo_rootx()
+                        cy = widget.winfo_rooty() - scroll_container.winfo_rooty()
+                        cw = widget.winfo_width()
+                        ch = widget.winfo_height()
+                        ok_b, b_reason = check_widget_in_bounds(
+                            cx, cy, cx + cw, cy + ch, sc_w, sc_h
+                        )
+                        if not ok_b:
+                            failures.append((dim_key, page, target_name, f"設定元件不在捲動區可視範圍內: {b_reason}"))
                     else:
                         wx = widget.winfo_rootx() - app.root.winfo_rootx()
                         wy = widget.winfo_rooty() - app.root.winfo_rooty()
@@ -3276,6 +4413,117 @@ def run_smoke_tests(screenshots_dir: Optional[Path] = None) -> int:
                         app.library_view._on_close_bar()
                         _pump_events(app.root, 0.3)
 
+                if page == "settings":
+                    scroll_container = getattr(
+                        app.settings_view, "_parent_canvas", app.settings_view
+                    )
+                    sc_w = scroll_container.winfo_width()
+                    sc_h = scroll_container.winfo_height()
+                    cards = [
+                        app.settings_view.preferences_card,
+                        app.settings_view.update_card,
+                        app.settings_view.engine_card,
+                        app.settings_view.folder_card,
+                        app.settings_view.diagnostics_card,
+                    ]
+                    for idx, card in enumerate(cards, start=1):
+                        total_checks += 1
+                        _scroll_settings_card_into_view(app.settings_view, card)
+                        _pump_events(app.root, 0.2)
+
+                        cx = card.winfo_rootx() - scroll_container.winfo_rootx()
+                        cy = card.winfo_rooty() - scroll_container.winfo_rooty()
+                        cw = card.winfo_width()
+                        ch = card.winfo_height()
+
+                        ok_b, b_reason = check_widget_in_bounds(
+                            cx, cy, cx + cw, cy + ch, sc_w, sc_h
+                        )
+                        if not ok_b:
+                            failures.append((
+                                dim_key,
+                                page,
+                                f"settings_card_{idx}",
+                                f"第 {idx} 張設定卡不在捲動區可視範圍內: {b_reason}",
+                            ))
+
+                        if card is app.settings_view.folder_card:
+                            total_checks += 1
+                            orig_path_txt = app.settings_view.path_lbl.cget("text")
+                            app.settings_view.path_lbl.configure(text=long_output_path)
+                            app.settings_view._on_configure()
+                            _pump_events(app.root, 0.1)
+
+                            inner_p = getattr(
+                                app.settings_view.path_lbl,
+                                "_label",
+                                app.settings_view.path_lbl,
+                            )
+                            p_req_w = inner_p.winfo_reqwidth()
+                            card_w = card.winfo_width()
+                            if p_req_w > card_w:
+                                failures.append((
+                                    dim_key,
+                                    page,
+                                    "folder_card_long_path",
+                                    f"長存檔路徑需求寬度 {p_req_w}px 超過卡片寬度 {card_w}px",
+                                ))
+                            app.settings_view.path_lbl.configure(text=orig_path_txt)
+                            app.settings_view._on_configure()
+
+                        if card is app.settings_view.engine_card:
+                            total_checks += 1
+                            orig_msg = app.settings_view.repair_msg_lbl.cget("text")
+                            app.settings_view.repair_msg_lbl.configure(text=LONG_STATUS_NOTE)
+                            app.settings_view._on_configure()
+                            _pump_events(app.root, 0.1)
+
+                            inner_m = getattr(
+                                app.settings_view.repair_msg_lbl,
+                                "_label",
+                                app.settings_view.repair_msg_lbl,
+                            )
+                            m_req_w = inner_m.winfo_reqwidth()
+                            card_w = card.winfo_width()
+                            if m_req_w > card_w:
+                                failures.append((
+                                    dim_key,
+                                    page,
+                                    "engine_card_long_error",
+                                    f"長錯誤訊息需求寬度 {m_req_w}px 超過卡片寬度 {card_w}px",
+                                ))
+                            app.settings_view.repair_msg_lbl.configure(text=orig_msg)
+                            app.settings_view._on_configure()
+
+                        if card is app.settings_view.update_card:
+                            total_checks += 1
+                            orig_msg = app.settings_view.update_msg_lbl.cget("text")
+                            app.settings_view.update_msg_lbl.configure(text=LONG_STATUS_NOTE)
+                            app.settings_view._on_configure()
+                            _pump_events(app.root, 0.1)
+
+                            inner_u = getattr(
+                                app.settings_view.update_msg_lbl,
+                                "_label",
+                                app.settings_view.update_msg_lbl,
+                            )
+                            u_req_w = inner_u.winfo_reqwidth()
+                            card_w = card.winfo_width()
+                            if u_req_w > card_w:
+                                failures.append((
+                                    dim_key,
+                                    page,
+                                    "update_card_long_error",
+                                    f"更新長錯誤訊息需求寬度 {u_req_w}px 超過卡片寬度 {card_w}px",
+                                ))
+                            app.settings_view.update_msg_lbl.configure(text=orig_msg)
+                            app.settings_view._on_configure()
+
+                    _scroll_settings_card_into_view(
+                        app.settings_view, app.settings_view.preferences_card
+                    )
+                    _pump_events(app.root, 0.1)
+
         # 6. Behavior checks
         # Behavior Check 1: Update banner notification and dismiss
         total_checks += 1
@@ -3321,9 +4569,9 @@ def run_smoke_tests(screenshots_dir: Optional[Path] = None) -> int:
             )
 
         total_checks += 1
-        if not app.settings_placeholder.winfo_ismapped():
+        if not app.settings_view.winfo_ismapped():
             failures.append(
-                ("行為檢查", "settings", "settings_placeholder", "點擊燈號後系統設定頁未顯示")
+                ("行為檢查", "settings", "settings_view", "點擊燈號後系統設定頁未顯示")
             )
 
         # M8 Behavior Check 1: Parse failure card and settings navigation
@@ -3476,6 +4724,43 @@ def run_smoke_tests(screenshots_dir: Optional[Path] = None) -> int:
         m10_f13 = check_behavior_library_new_row_truncated_without_resize(app, fake_downloads, tmp_path)
         failures.extend(m10_f13)
 
+        # M11a Settings Behavior Checks 1 to 7
+        total_checks += 1
+        m11a_f1 = check_behavior_settings_preferences(app)
+        failures.extend(m11a_f1)
+
+        total_checks += 1
+        m11a_f2 = check_behavior_settings_update(app, fake_root)
+        failures.extend(m11a_f2)
+
+        total_checks += 1
+        m11a_f3 = check_behavior_settings_repair_order(app)
+        failures.extend(m11a_f3)
+
+        total_checks += 1
+        m11a_f4 = check_behavior_settings_save_folder(app, tmp_path, fake_downloads)
+        failures.extend(m11a_f4)
+
+        total_checks += 1
+        m11a_f5 = check_behavior_settings_diagnostics(app, shell_calls)
+        failures.extend(m11a_f5)
+
+        total_checks += 1
+        m11a_f6 = check_behavior_settings_delay_no_freeze(app, fake_root)
+        failures.extend(m11a_f6)
+
+        total_checks += 1
+        m11a_f7 = check_behavior_settings_banner_navigation(app)
+        failures.extend(m11a_f7)
+
+        total_checks += 1
+        m11a_f8 = check_behavior_settings_scrolling(app)
+        failures.extend(m11a_f8)
+
+        total_checks += 1
+        m11a_f9 = check_behavior_settings_manual_update_check(app)
+        failures.extend(m11a_f9)
+
         # Download worker check: assert 0 workers were started during smoke checks
         total_checks += 1
         if worker_call_count != 0:
@@ -3488,6 +4773,43 @@ def run_smoke_tests(screenshots_dir: Optional[Path] = None) -> int:
                 )
             )
         assert worker_call_count == 0, f"檢查期間有下載 worker 被啟動: {worker_call_count} 次，預期為 0"
+
+        # Item 20 & 22 assertions: no forbidden calls and no subprocesses started
+        total_checks += 1
+        if forbidden_calls:
+            failures.append(
+                (
+                    "安全性檢查",
+                    "全域",
+                    "forbidden_calls",
+                    f"檢查期間有禁止的 UI/系統呼叫被觸發: {forbidden_calls}",
+                )
+            )
+        assert len(forbidden_calls) == 0, f"檢查期間有禁止的 UI/系統呼叫被觸發: {forbidden_calls}"
+
+        total_checks += 1
+        if subprocesses_started:
+            failures.append(
+                (
+                    "安全性檢查",
+                    "全域",
+                    "subprocesses_started",
+                    f"檢查期間有子行程被啟動: {subprocesses_started}",
+                )
+            )
+        assert len(subprocesses_started) == 0, f"檢查期間有子行程被啟動: {subprocesses_started}"
+
+        total_checks += 1
+        if socket_calls:
+            failures.append(
+                (
+                    "安全性檢查",
+                    "全域",
+                    "socket_calls",
+                    f"檢查期間有網路 socket 呼叫被觸發: {socket_calls}",
+                )
+            )
+        assert len(socket_calls) == 0, f"檢查期間有網路 socket 呼叫被觸發: {socket_calls}"
 
         try:
             app.root.destroy()
@@ -3515,6 +4837,15 @@ def run_smoke_tests(screenshots_dir: Optional[Path] = None) -> int:
         return 0
 
     finally:
+        try:
+            socket.socket.connect = orig_socket_connect
+            socket.socket.connect_ex = orig_socket_connect_ex
+            socket.create_connection = orig_create_connection
+            socket.getaddrinfo = orig_getaddrinfo
+            if orig_clipboard_get:
+                tk.Misc.clipboard_get = orig_clipboard_get
+        except Exception:
+            pass
         try:
             _cleanup_logging_handlers()
         except Exception as e:

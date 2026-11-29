@@ -123,6 +123,7 @@ class DownloadManager:
         self._interrupted_task_ids: Set[str] = set()
         self._stopping: bool = False
         self._started: bool = False
+        self._paused_for_maintenance: bool = False
         self.max_concurrent_downloads = _clamp_concurrent(
             settings_manager.get("max_concurrent_downloads", 2)
         )
@@ -454,6 +455,57 @@ class DownloadManager:
     def _is_shutting_down(self) -> bool:
         return self._stopping or process_tracker.tracker.shutting_down
 
+    @property
+    def paused_for_maintenance(self) -> bool:
+        with self.queue_lock:
+            return self._paused_for_maintenance
+
+    def pause_for_maintenance(self) -> int:
+        """
+        Pause downloads for engine maintenance.
+        Switches DOWNLOADING items back to PENDING, clears speed/ETA,
+        sets their cancel events, calls begin_maintenance on tracker outside lock,
+        saves queue, and notifies. Returns count of items reverted to waiting.
+        """
+        paused_count = 0
+        with self.queue_lock:
+            self._paused_for_maintenance = True
+            for item in self.download_queue:
+                if item.status == DownloadStatus.DOWNLOADING:
+                    item.status = DownloadStatus.PENDING
+                    item.stage = "preparing"
+                    item.progress = 0.0
+                    item.speed = ""
+                    item.eta = ""
+                    evt = self._cancel_events.get(item.id)
+                    if evt is not None:
+                        evt.set()
+                    paused_count += 1
+
+        process_tracker.tracker.begin_maintenance()
+        self.save_queue()
+        self._notify_queue_change()
+        self._notify_listeners("paused_for_maintenance", "")
+        return paused_count
+
+    def resume_after_maintenance(self) -> None:
+        """
+        Resume downloads after engine maintenance.
+        Clears maintenance flags on tracker and manager, and triggers _process_queue
+        if already started and not stopping. Repeated calls are harmless.
+        """
+        process_tracker.tracker.end_maintenance()
+        should_process = False
+        with self.queue_lock:
+            self._paused_for_maintenance = False
+            if self._started and not self._stopping and not process_tracker.tracker.shutting_down:
+                should_process = True
+
+        self._notify_queue_change()
+        self._notify_listeners("resumed_after_maintenance", "")
+        if should_process:
+            self._process_queue()
+
     def stop_all_downloads(self):
         self.info_fetcher.shutdown()
         self._stopping = True
@@ -679,12 +731,24 @@ class DownloadManager:
             download_item.title = "未命名歌曲"
 
     def _process_queue(self):
-        if not self._started or self._stopping or process_tracker.tracker.shutting_down:
+        if (
+            not self._started
+            or self._stopping
+            or self._paused_for_maintenance
+            or process_tracker.tracker.shutting_down
+            or process_tracker.tracker.in_maintenance
+        ):
             return
 
         to_start = []
         with self.queue_lock:
-            if not self._started or self._stopping:
+            if (
+                not self._started
+                or self._stopping
+                or self._paused_for_maintenance
+                or process_tracker.tracker.shutting_down
+                or process_tracker.tracker.in_maintenance
+            ):
                 return
             available_slots = self.max_concurrent_downloads - len(self.active_downloads)
             if available_slots <= 0:
@@ -942,10 +1006,10 @@ class DownloadManager:
                                 or cancel_event.is_set()
                                 or self._stopping
                             ):
+                                is_cancelled = True
                                 if download_item.status == DownloadStatus.DOWNLOADING:
                                     download_item.status = DownloadStatus.CANCELLED
                                     download_item.stage = "cancelled"
-                                is_cancelled = True
                                 break
 
                         # Move file outside lock
@@ -960,10 +1024,10 @@ class DownloadManager:
                                 or cancel_event.is_set()
                                 or self._stopping
                             ):
+                                is_cancelled = True
                                 if download_item.status == DownloadStatus.DOWNLOADING:
                                     download_item.status = DownloadStatus.CANCELLED
                                     download_item.stage = "cancelled"
-                                is_cancelled = True
                                 break
 
                             # If title is URL or placeholder, update from final file stem
@@ -1209,7 +1273,7 @@ class DownloadManager:
                         item = it
                         break
 
-                if not item or item.status == DownloadStatus.CANCELLED:
+                if not item or item.status != DownloadStatus.DOWNLOADING:
                     return
 
                 stage = progress.get("stage")

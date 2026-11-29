@@ -267,3 +267,19 @@ def test_m10_modules_import_cleanly():
 
     root_after = getattr(tk, "_default_root", None)
     assert root_after is root_before
+
+
+def test_m11a_modules_import_cleanly():
+    """Verify all M11a modules can be imported offline without instantiating windows or altering root."""
+    import tkinter as tk
+
+    root_before = getattr(tk, "_default_root", None)
+
+    import ytdlp_gui.gui.settings_controller as s_ctrl
+    import ytdlp_gui.gui.components.settings_view as s_view
+
+    assert hasattr(s_ctrl, "SettingsController")
+    assert hasattr(s_view, "SettingsView")
+
+    root_after = getattr(tk, "_default_root", None)
+    assert root_after is root_before
