@@ -243,3 +243,27 @@ def test_compute_preview_height():
         assert 80 <= h_cand <= 180
         assert 80 <= h_single <= 180
         assert h_single >= h_cand
+
+
+def test_m10_modules_import_cleanly():
+    """Verify all M10 modules can be imported offline without instantiating windows or altering root."""
+    import tkinter as tk
+
+    root_before = getattr(tk, "_default_root", None)
+
+    import ytdlp_gui.gui.library_model as l_mod
+    import ytdlp_gui.gui.library_controller as l_ctrl
+    import ytdlp_gui.gui.components.my_music_view as m_view
+
+    assert hasattr(l_mod, "AUDIO_EXTENSIONS")
+    assert hasattr(l_mod, "Track")
+    assert hasattr(l_mod, "ScanResult")
+    assert hasattr(l_mod, "scan_library")
+    assert hasattr(l_mod, "filter_tracks")
+    assert hasattr(l_mod, "visible_tracks")
+    assert hasattr(l_mod, "describe_track")
+    assert hasattr(l_ctrl, "LibraryController")
+    assert hasattr(m_view, "MyMusicView")
+
+    root_after = getattr(tk, "_default_root", None)
+    assert root_after is root_before

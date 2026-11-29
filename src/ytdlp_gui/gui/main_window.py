@@ -191,7 +191,6 @@ class YTDLPGUIApp:
             settings_manager=self.settings_manager,
             on_count_changed=self._update_library_badge,
         )
-        self.library_view.is_legacy_view = True
 
         self.parse_view = ParserWorkbenchView(
             self.content_frame,
@@ -287,7 +286,7 @@ class YTDLPGUIApp:
         elif page_key == "queue":
             targets.update(self.queue_view.get_smoke_targets())
         elif page_key == "library":
-            targets["library_view"] = self.library_view
+            targets.update(self.library_view.get_smoke_targets())
         elif page_key == "settings":
             targets["settings_placeholder"] = self.settings_placeholder
             targets["open_settings_button"] = self.settings_placeholder.open_settings_button
@@ -468,6 +467,10 @@ class YTDLPGUIApp:
         except Exception:
             pass
         try:
+            self.library_view.shutdown()
+        except Exception:
+            pass
+        try:
             self.download_manager.stop_all_downloads()
             self.settings_manager.save_settings()
         except Exception as e:
@@ -545,6 +548,10 @@ class YTDLPGUIApp:
                 pass
             try:
                 self.queue_view.destroy()
+            except Exception:
+                pass
+            try:
+                self.library_view.shutdown()
             except Exception:
                 pass
 
