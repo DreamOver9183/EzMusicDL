@@ -32,6 +32,9 @@
 - 主視窗四頁用 `show_page(key)` 切換；每頁在 `get_smoke_targets` 列出應顯示的具名元件，主要動作按鈕設 `is_primary_action`。尚未改版的畫面設 `is_legacy_view`。
 - 視窗尺寸一律經 `gui/window_geometry.py` 依工作區夾限。
 - 畫面的判斷邏輯放在不匯入 Tk 的模組（`workbench_controller.py`、`queue_view_model.py`），元件只負責呈現。佇列卡原地更新，不銷毀重建。
+- 畫面只是查看資料時用唯讀取值。`SettingsManager.get_output_directory()` 會建立資料夾、失敗時改寫設定，只在真的要寫入檔案時呼叫。
+- 依像素寬度截斷文字一律用 `queue_card.fit_text` 搭配 `queue_card.scaled_measure`；扣除的固定間距要乘 `_get_widget_scaling()`；`CTkLabel(wraplength=...)` 傳邏輯像素。
+- 「我的音樂」：`library_model.py` 只掃下載資料夾第一層（不遞迴），`library_controller.py` 在背景掃描並丟棄過期結果。
 - 縮圖一律經 `gui/thumbnail_loader.py`；網址改變時先換回佔位圖。退出順序：事件橋接 → 解析控制器 → 縮圖載入器 → 畫面 → `stop_all_downloads()`。
 - 開啟檔案或資料夾一律經 `utils/shell_actions.py`，不用 `shell=True`。
 - 只在視窗取得焦點時讀剪貼簿；使用者按接受或略過時用提示當下記住的網址，**不可重新讀剪貼簿**；只提示 YouTube 連結。
@@ -151,6 +154,11 @@
 - 改尺寸後第一張截圖有未重繪的白區 → 只呼叫一次 `update()` → 持續處理事件約 0.6 秒再量測與擷圖。
 - `compileall` 通過但程式一匯入就 `NameError` → 型別註記用到未匯入的名稱，編譯檢查不會發現 → 新模組要有匯入它的測試。
 - 工具結束時暫存目錄刪不掉 → 記錄檔 handler 沒關、工作目錄還在裡面 → 清理前關閉 handler 並切回原目錄。
+- 125% 縮放下長標題被直接切掉、沒有省略號 → `CTkFont.measure` 回傳未縮放寬度；`tkinter.font.Font(font=描述)` 在完整程式中仍偏小約 5% → 以 Tcl `font measure` 量元件實際使用的字型描述。
+- 版面檢查長期沒抓到文字超出 → 假資料的標題都很短，且只在改過視窗尺寸後量測 → 假資料要含超長標題與路徑，尺寸不變時新建的元件也要量。
+- 版面工具點擊沒反應、實際可點 → `CTkLabel.bind` 綁在內層元件，對外層 `event_generate` 不觸發 → 對 `_label`／`_canvas` 送事件。
+- 提示訊息使用者看不到 → 寫在同一個動作隨後會收起的區塊 → 放在重新整理後仍存在的位置，只在使用者下一個動作時清除。
+- 換資料夾時清單整片空白 → 狀態分支用到畫面端殘留的舊清單 → 依 controller 的狀態判斷。
 - 版面工具的重試檢查把項目又弄成失敗 → 只把 `DownloadManager.start` 換掉，但重試會直接處理佇列 → 隔離工具要連 `_process_queue` 一起換掉，並斷言沒有任何下載 worker 啟動。
 - 中繼資料的片長是無限大或負數時，例外讓背景取資訊執行緒停掉，或顯示 `59:59` → `int(float(inf))` 丟 `OverflowError` → 換算前先確認是大於 0 的有限值。
 - 審查指稱父元件銷毀不會清掉子元件的資源（實測不成立） → tkinter 的 `destroy()` 會呼叫每個子元件物件的 `destroy()` → 對審查意見先實測再裁決。
