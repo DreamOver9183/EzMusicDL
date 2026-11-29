@@ -35,6 +35,9 @@
 - 畫面只是查看資料時用唯讀取值。`SettingsManager.get_output_directory()` 會建立資料夾、失敗時改寫設定，只在真的要寫入檔案時呼叫。
 - 依像素寬度截斷文字一律用 `queue_card.fit_text` 搭配 `queue_card.scaled_measure`；扣除的固定間距要乘 `_get_widget_scaling()`；`CTkLabel(wraplength=...)` 傳邏輯像素。
 - 「我的音樂」：`library_model.py` 只掃下載資料夾第一層（不遞迴），`library_controller.py` 在背景掃描並丟棄過期結果。
+- 修復引擎等需要暫停時用 `DownloadManager.pause_for_maintenance()`／`resume_after_maintenance()`（可恢復）；`stop_all_downloads()` 只用於結束程式。暫停靠「同一鎖區塊內改回 `pending` 並設取消事件」，不要在 worker 內另加狀態判斷。
+- 通知：背景執行緒只呼叫 `show_success`／`show_error`（只放佇列），顯示由 `NotificationManager.start()` 在主執行緒輪詢。
+- 設定頁的邏輯在 `gui/settings_controller.py`；確認框、資料夾對話框、開網頁、寫剪貼簿只經過 `SettingsView` 的四個注入點。
 - 縮圖一律經 `gui/thumbnail_loader.py`；網址改變時先換回佔位圖。退出順序：事件橋接 → 解析控制器 → 縮圖載入器 → 畫面 → `stop_all_downloads()`。
 - 開啟檔案或資料夾一律經 `utils/shell_actions.py`，不用 `shell=True`。
 - 只在視窗取得焦點時讀剪貼簿；使用者按接受或略過時用提示當下記住的網址，**不可重新讀剪貼簿**；只提示 YouTube 連結。
@@ -133,6 +136,9 @@
 - 清理暫存夾刪掉了 junction 指向的外部檔案 → Python 3.12 的 `os.walk(followlinks=False)` 只擋 symlink、不擋 junction，`rglob` 同樣可能走進去 → 用 `os.scandir` 自己遞迴，**進入之前**先檢查 reparse point 屬性。
 - 開著封面時，一般下載錯誤被當成封面錯誤（預防） → yt-dlp 在下載媒體**之前**就轉換縮圖，最後看到的後處理行不代表失敗點 → 以 `ERROR:` 行內容判斷，看到 `[download]` 行就清掉後處理記錄。
 
+- 暫停功能讓下載錯誤被當成取消、清理迴圈空轉 → 在 worker 各處新增狀態判斷，與既有的收尾條件衝突 → 沿用取消事件，worker 流程不改。
+- 替換函式的測試斷言恆真 → 被測模組用 `from x import f` 直接持有函式，替換 `x.f` 沒有效果 → 替換被測模組上的名稱，並斷言替身確實被呼叫。
+- 測試單獨執行才失敗 → 輪詢到 `FAILED` 就停止，但下載中途會短暫是這個狀態 → 等 id 離開 `active_downloads` 再斷言最終狀態。
 - 競態測試通過卻沒測到目標 → 假函式在**第一次**呼叫就阻塞，而同一函式在流程更早處也會呼叫 → 用事件標記流程已走到目標階段才阻塞，並放回缺陷確認失敗。
 - 同一測試的後半段什麼都沒發生 → 前半段呼叫 `stop_all_downloads()` 關閉了共用的行程追蹤器 → 停止後的情境另開測試函式。
 - 測試可能寫到暫存目錄以外 → 用固定磁碟路徑製造寫入錯誤 → 用假函式丟例外，路徑一律在 `tmp_path`。
@@ -159,6 +165,9 @@
 - 版面工具點擊沒反應、實際可點 → `CTkLabel.bind` 綁在內層元件，對外層 `event_generate` 不觸發 → 對 `_label`／`_canvas` 送事件。
 - 提示訊息使用者看不到 → 寫在同一個動作隨後會收起的區塊 → 放在重新整理後仍存在的位置，只在使用者下一個動作時清除。
 - 換資料夾時清單整片空白 → 狀態分支用到畫面端殘留的舊清單 → 依 controller 的狀態判斷。
+- 設定頁完全捲不動 → 子類別用 `self.bind("<Configure>", ...)` 蓋掉了 `CTkScrollableFrame` 更新捲動範圍的綁定 → 一律加 `add="+"`，版面檢查要實際捲到底。
+- 版面工具會跳真的對話框、開瀏覽器、覆寫剪貼簿 → 假物件設到拼錯的屬性名，賦值不會報錯 → 先 `assert hasattr` 再替換，並在模組層級阻擋對話框、瀏覽器、剪貼簿讀寫、子行程與網路。第一次執行改過的工具前先讀它的注入段。
+- 版面工具的檢查空過 → 用 `hasattr` 包住不存在的名稱、比對不存在的狀態名 → 直接用實際名稱，等待迴圈前先斷言前提狀態。
 - 版面工具的重試檢查把項目又弄成失敗 → 只把 `DownloadManager.start` 換掉，但重試會直接處理佇列 → 隔離工具要連 `_process_queue` 一起換掉，並斷言沒有任何下載 worker 啟動。
 - 中繼資料的片長是無限大或負數時，例外讓背景取資訊執行緒停掉，或顯示 `59:59` → `int(float(inf))` 丟 `OverflowError` → 換算前先確認是大於 0 的有限值。
 - 審查指稱父元件銷毀不會清掉子元件的資源（實測不成立） → tkinter 的 `destroy()` 會呼叫每個子元件物件的 `destroy()` → 對審查意見先實測再裁決。
