@@ -49,6 +49,7 @@ class YTDLPGUIApp:
 
         self._setup_ui()
         self.root.bind("<FocusIn>", self._on_window_focus)
+        self.root.after(0, self.download_manager.start)
         self.root.after(50, lambda: apply_windows_titlebar(self.root))
         self.root.after(200, self._set_window_icon)
         self.root.after(1500, self._start_background_update_check)
@@ -299,6 +300,7 @@ class YTDLPGUIApp:
     def _on_window_focus(self, event=None):
         if event and event.widget is self.root:
             self.search_view.check_clipboard()
+            self.download_manager.refresh_cookie_status()
 
     def _open_help_dialog(self):
         self.logger.info("[UI] 開啟設定與修復視窗")
@@ -408,7 +410,7 @@ class YTDLPGUIApp:
             if active_downloads > 0:
                 confirm = messagebox.askyesno(
                     "仍有歌曲正在下載",
-                    f"目前還有 {active_downloads} 首歌曲正在下載中。\n確定要停止下載並關閉視窗嗎？",
+                    f"目前還有 {active_downloads} 首歌曲正在下載中。\n確定要停止下載並關閉視窗嗎？未完成的下載會在下次開啟時繼續。",
                     parent=self.root,
                 )
                 if not confirm:

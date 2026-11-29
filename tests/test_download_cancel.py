@@ -274,7 +274,13 @@ def test_stop_status_and_queue_file(monkeypatch: pytest.MonkeyPatch, app_root: P
     assert isinstance(content, list)
     saved_item = next((it for it in content if it["id"] == item_id), None)
     assert saved_item is not None
-    assert saved_item["status"] == "cancelled"
+    assert saved_item["status"] == "pending"
+
+    new_dm = DownloadManager(sm)
+    loaded_item = new_dm.get_download_item(item_id)
+    assert loaded_item is not None
+    assert loaded_item.status == DownloadStatus.PENDING
+    assert len(new_dm.active_downloads) == 0
 
 
 def test_pending_items_not_started_after_stop(monkeypatch: pytest.MonkeyPatch, app_root: Path):

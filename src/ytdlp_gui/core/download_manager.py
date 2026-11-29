@@ -10,10 +10,10 @@ import os
 import threading
 import time
 import uuid
-from dataclasses import asdict, dataclass, field, fields
+from dataclasses import asdict, dataclass, field, fields, replace
 from enum import Enum
 from pathlib import Path
-from typing import Callable, Dict, List, Optional
+from typing import Callable, Dict, List, Optional, Set
 
 from ytdlp_gui.utils.error_translations import analyze_error, is_local_cookie_error
 from ytdlp_gui.utils.logger import flush_logs
@@ -25,6 +25,8 @@ from .audio_formats import (
     get_audio_format,
 )
 from .cookie_manager import CookieManager, cookie_opts_to_cli
+from .cookie_status import CookieStatusTracker
+from .info_fetcher import InfoFetcher
 from .input_classifier import classify_youtube_input
 from .task_files import (
     clean_task_dir_keep_partial,
@@ -44,6 +46,23 @@ _RETRY_KEYWORDS = (
     "dpapi",
     "failed to decrypt",
 )
+
+
+def _clamp_concurrent(val) -> int:
+    try:
+        iv = int(val)
+        return max(1, min(3, iv))
+    except (ValueError, TypeError):
+        return 2
+
+
+class _WriteJsonResult:
+    def __init__(self, status: str, error: Optional[Exception] = None):
+        self.status = status  # "success", "timeout", "error"
+        self.error = error
+
+    def __bool__(self):
+        return self.status == "success"
 
 
 class DownloadStatus(Enum):
@@ -91,20 +110,29 @@ class DownloadManager:
         self.logger = logging.getLogger(__name__)
         self.settings_manager = settings_manager
         self.cookie_manager = CookieManager(settings_manager)
+        self.cookie_status_tracker = CookieStatusTracker(self.cookie_manager)
         self.download_queue: List[DownloadItem] = []
         self.active_downloads: Dict[str, threading.Thread] = {}
         self.download_callbacks: List[Callable] = []
+        self._listeners: List[Callable[[str, str], None]] = []
+        self._listener_lock = threading.Lock()
         self.queue_lock = threading.Lock()
         self._save_lock = threading.Lock()
+        self._write_commit_lock = threading.Lock()
         self._cancel_events: Dict[str, threading.Event] = {}
+        self._interrupted_task_ids: Set[str] = set()
         self._stopping: bool = False
-        self.max_concurrent_downloads = settings_manager.get("max_concurrent_downloads", 2)
+        self._started: bool = False
+        self.max_concurrent_downloads = _clamp_concurrent(
+            settings_manager.get("max_concurrent_downloads", 2)
+        )
         self.progress_callbacks: Dict[str, List[Callable]] = {}
         self.queue_file = self._get_queue_file_path()
 
         from ytdlp_gui.core.history_manager import HistoryManager
 
         self.history_manager = HistoryManager(settings_manager)
+        self.info_fetcher = InfoFetcher(self)
 
         try:
             from ytdlp_gui.utils.logger import log_download_event
@@ -119,6 +147,14 @@ class DownloadManager:
             self.log_download_event = lambda *args: None
 
         self.load_queue()
+
+    def start(self):
+        """Start processing queue items. Safe to call multiple times."""
+        with self.queue_lock:
+            if self._stopping or process_tracker.tracker.shutting_down:
+                return
+            self._started = True
+        self._process_queue()
 
     def add_download(
         self,
@@ -178,6 +214,7 @@ class DownloadManager:
             self._get_video_info(download_item)
 
         with self.queue_lock:
+            self._started = True
             self.download_queue.append(download_item)
 
         self.logger.info(
@@ -192,12 +229,91 @@ class DownloadManager:
 
         self.save_queue()
         self._notify_queue_change()
+        self._notify_listeners("added", download_item.id)
         self._process_queue()
         return download_item.id
+
+    def add_batch_downloads(
+        self,
+        urls: List[str],
+        audio_format: Optional[str] = None,
+        embed_thumbnail: Optional[bool] = None,
+        output_path: Optional[str] = None,
+    ) -> List[str]:
+        """Batch add downloads non-blockingly without immediate network calls."""
+        resolved_output = output_path or self.settings_manager.get_output_directory()
+
+        if audio_format is None:
+            audio_format = self.settings_manager.get("default_audio_format", DEFAULT_AUDIO_FORMAT)
+        if embed_thumbnail is None:
+            embed_thumbnail = bool(self.settings_manager.get("embed_thumbnail", True))
+
+        fmt_obj = get_audio_format(audio_format)
+        chosen_format_key = fmt_obj.key
+        quality_label = fmt_obj.label
+
+        generated_format_info = {
+            "audio_only": True,
+            "audio_format": fmt_obj.ext,
+            "audio_quality": fmt_obj.stored_quality,
+            "format_id": fmt_obj.format_spec,
+        }
+
+        new_items = []
+        seen_urls = set()
+        for raw_url in urls:
+            if not raw_url:
+                continue
+            url = str(raw_url).strip()
+            if not url or url in seen_urls:
+                continue
+            classified = classify_youtube_input(url)
+            if classified.kind == "playlist_url" and not classified.video_id:
+                # Silently skip pure playlist URLs without raising exception
+                continue
+
+            seen_urls.add(url)
+            item = DownloadItem(
+                url=url,
+                title=url,
+                format_info=generated_format_info.copy(),
+                output_path=resolved_output,
+                stage="preparing",
+                status=DownloadStatus.PENDING,
+                audio_format=chosen_format_key,
+                audio_quality_label=quality_label,
+                embed_thumbnail=embed_thumbnail,
+            )
+            new_items.append(item)
+
+        if not new_items:
+            return []
+
+        with self.queue_lock:
+            self._started = True
+            self.download_queue.extend(new_items)
+            added_ids = [it.id for it in new_items]
+
+        self.save_queue()
+        self._notify_queue_change()
+        for item_id in added_ids:
+            self._notify_listeners("added", item_id)
+            self.info_fetcher.submit(item_id)
+        self._process_queue()
+        return added_ids
 
     def get_queue(self) -> List[DownloadItem]:
         with self.queue_lock:
             return self.download_queue.copy()
+
+    def get_snapshot(self) -> List[DownloadItem]:
+        """Return consistent shallow copy snapshot of all download items in queue."""
+        with self.queue_lock:
+            snapshot = []
+            for item in self.download_queue:
+                copied = replace(item, format_info=item.format_info.copy())
+                snapshot.append(copied)
+            return snapshot
 
     def get_download_item(self, download_id: str) -> Optional[DownloadItem]:
         with self.queue_lock:
@@ -214,16 +330,53 @@ class DownloadManager:
     def add_queue_callback(self, callback: Callable):
         self.download_callbacks.append(callback)
 
+    def add_listener(self, callback: Callable[[str, str], None]) -> Callable[[], None]:
+        """Register a global queue/status listener. Returns unregister callable."""
+        with self._listener_lock:
+            self._listeners.append(callback)
+
+        def unsubscribe():
+            self.remove_listener(callback)
+
+        return unsubscribe
+
+    def remove_listener(self, callback: Callable[[str, str], None]):
+        """Remove a previously registered global listener."""
+        with self._listener_lock:
+            if callback in self._listeners:
+                self._listeners.remove(callback)
+
+    def _notify_listeners(self, event: str, download_id: str):
+        if self._is_shutting_down():
+            return
+        with self._listener_lock:
+            listeners = list(self._listeners)
+        for cb in listeners:
+            try:
+                cb(event, download_id)
+            except Exception as e:
+                self.logger.error("Error in queue listener callback (%s, %s): %s", event, download_id, e)
+
+    def get_cookie_status(self) -> str:
+        return self.cookie_status_tracker.status
+
+    def refresh_cookie_status(self) -> str:
+        if self.cookie_status_tracker.refresh():
+            self._notify_listeners("cookie_status", "")
+        return self.cookie_status_tracker.status
+
     def _is_shutting_down(self) -> bool:
         return self._stopping or process_tracker.tracker.shutting_down
 
     def stop_all_downloads(self):
+        self.info_fetcher.shutdown()
         self._stopping = True
         events_to_set = []
         active_task_dirs = []
         with self.queue_lock:
             for item in self.download_queue:
                 if item.status == DownloadStatus.DOWNLOADING:
+                    self._interrupted_task_ids.add(item.id)
                     item.status = DownloadStatus.CANCELLED
                     item.stage = "cancelled"
                     evt = self._cancel_events.get(item.id)
@@ -243,6 +396,135 @@ class DownloadManager:
                 self.logger.debug("stop_all_downloads cleanup error: %s", e)
 
         self.save_queue()
+
+    def retry_download(self, download_id: str) -> bool:
+        """Retry a failed download item."""
+        with self.queue_lock:
+            item = None
+            for it in self.download_queue:
+                if it.id == download_id:
+                    item = it
+                    break
+            if not item or item.status != DownloadStatus.FAILED:
+                return False
+
+            item.error_message = ""
+            item.error_code = ""
+            item.error_title = ""
+            item.progress = 0.0
+            item.speed = ""
+            item.eta = ""
+            item.saved_filepath = ""
+            item.status_note = ""
+            item.completed_at = None
+            item.downloaded_bytes = 0
+            item.total_bytes = 0
+            item.stage = "preparing"
+            item.created_at = time.time()
+            item.status = DownloadStatus.PENDING
+            self._interrupted_task_ids.discard(item.id)
+            self._started = True
+
+        self.save_queue()
+        self._notify_progress_change(download_id)
+        self._notify_queue_change()
+        self._notify_listeners("updated", download_id)
+        self._process_queue()
+        return True
+
+    def retry_all_failed(self) -> int:
+        """Retry all failed download items."""
+        retried_ids = []
+        now = time.time()
+        with self.queue_lock:
+            for item in self.download_queue:
+                if item.status == DownloadStatus.FAILED:
+                    item.error_message = ""
+                    item.error_code = ""
+                    item.error_title = ""
+                    item.progress = 0.0
+                    item.speed = ""
+                    item.eta = ""
+                    item.saved_filepath = ""
+                    item.status_note = ""
+                    item.completed_at = None
+                    item.downloaded_bytes = 0
+                    item.total_bytes = 0
+                    item.stage = "preparing"
+                    item.created_at = now
+                    item.status = DownloadStatus.PENDING
+                    self._interrupted_task_ids.discard(item.id)
+                    retried_ids.append(item.id)
+            if retried_ids:
+                self._started = True
+
+        if not retried_ids:
+            return 0
+
+        self.save_queue()
+        self._notify_queue_change()
+        for rid in retried_ids:
+            self._notify_progress_change(rid)
+            self._notify_listeners("updated", rid)
+        self._process_queue()
+        return len(retried_ids)
+
+    def remove_download(self, download_id: str) -> bool:
+        """Remove a download in any state from the queue."""
+        cancel_event = None
+        found = False
+        with self.queue_lock:
+            for it in self.download_queue:
+                if it.id == download_id:
+                    found = True
+                    if it.status in (DownloadStatus.PENDING, DownloadStatus.DOWNLOADING):
+                        it.status = DownloadStatus.CANCELLED
+                        it.stage = "cancelled"
+                        cancel_event = self._cancel_events.get(download_id)
+                    break
+            if not found:
+                return False
+            self._interrupted_task_ids.discard(download_id)
+
+        if cancel_event is not None:
+            process_tracker.tracker.cancel(cancel_event)
+
+        removed = self._remove_items(lambda it: it.id == download_id)
+        if removed > 0:
+            self.save_queue()
+            self._notify_queue_change()
+            self._process_queue()
+            return True
+        return False
+
+    def clear_completed(self) -> int:
+        """Remove all completed items from queue without deleting output files."""
+        cleared = self._remove_items(lambda item: item.status == DownloadStatus.COMPLETED)
+        if cleared > 0:
+            self.save_queue()
+            self._notify_queue_change()
+        return cleared
+
+    def clear_failed_downloads(self):
+        """Remove all failed items from queue and clean their task directories."""
+        try:
+            cleared = self._remove_items(lambda item: item.status == DownloadStatus.FAILED)
+            if cleared > 0:
+                self.save_queue()
+                self._notify_queue_change()
+            return cleared
+        except Exception:
+            return 0
+
+    def set_max_concurrent(self, value) -> int:
+        """Set max concurrent downloads clamped to 1-3 and persist to settings."""
+        actual = _clamp_concurrent(value)
+        with self.queue_lock:
+            self.max_concurrent_downloads = actual
+        self.settings_manager.set("max_concurrent_downloads", actual)
+        self.settings_manager.save_settings()
+        self._process_queue()
+        return actual
 
     def _get_video_info(self, download_item: DownloadItem):
         """Fetch title without downloading; try no-cookie first, skipping unavailable browsers."""
@@ -312,18 +594,20 @@ class DownloadManager:
             download_item.title = "未命名歌曲"
 
     def _process_queue(self):
-        if self._stopping or process_tracker.tracker.shutting_down:
+        if not self._started or self._stopping or process_tracker.tracker.shutting_down:
             return
 
         to_start = []
         with self.queue_lock:
-            if self._stopping:
+            if not self._started or self._stopping:
                 return
             available_slots = self.max_concurrent_downloads - len(self.active_downloads)
             if available_slots <= 0:
                 return
 
             for item in self.download_queue:
+                if item.id in self.active_downloads:
+                    continue
                 if item.status == DownloadStatus.PENDING:
                     item.status = DownloadStatus.DOWNLOADING
                     item.stage = "downloading"
@@ -352,6 +636,7 @@ class DownloadManager:
                 thread.start()
                 self.logger.info("開始下載: %s (id=%s)", item.title, item.id[:8])
                 self._notify_progress_change(item.id)
+                self._notify_listeners("updated", item.id)
             except Exception as e:
                 diag = analyze_error(e)
                 with self.queue_lock:
@@ -365,6 +650,7 @@ class DownloadManager:
                         item.error_message = diag.full_message()
                 self.logger.error("無法啟動下載 (%s): %s", diag.code, e, exc_info=True)
                 self._notify_progress_change(item.id)
+                self._notify_listeners("updated", item.id)
 
     def _download_worker(self, download_item: DownloadItem, cancel_event: Optional[threading.Event] = None):
         """Try public download first (None), then fall back to available browser cookies on auth/403."""
@@ -523,7 +809,6 @@ class DownloadManager:
                         elapsed_ms = int((time.perf_counter() - attempt_started) * 1000)
                         now = time.time()
 
-                        # Locate output file in task_dir top-level only (no rglob, exclude symlinks/reparse)
                         expected_ext = (
                             get_audio_format(download_item.audio_format).ext
                             if download_item.audio_format
@@ -590,12 +875,17 @@ class DownloadManager:
                                 or cancel_event.is_set()
                                 or self._stopping
                             ):
-                                # File remains in output_dir, status remains cancelled
                                 if download_item.status == DownloadStatus.DOWNLOADING:
                                     download_item.status = DownloadStatus.CANCELLED
                                     download_item.stage = "cancelled"
                                 is_cancelled = True
                                 break
+
+                            # If title is URL or placeholder, update from final file stem
+                            if download_item.title == download_item.url or download_item.title == "未命名歌曲":
+                                final_stem = final_dest.stem
+                                if final_stem:
+                                    download_item.title = final_stem
 
                             download_item.status = DownloadStatus.COMPLETED
                             download_item.stage = "completed"
@@ -609,7 +899,6 @@ class DownloadManager:
                             download_item.error_title = ""
                             download_item.error_message = ""
 
-                            # Set status_note inside queue_lock on completion
                             if download_item.embed_thumbnail and (
                                 cover_degraded
                                 or (use_cover and latest_payload.get("cover_embedded") is False)
@@ -617,6 +906,9 @@ class DownloadManager:
                                 download_item.status_note = "封面未嵌入"
 
                             success = True
+
+                        if self.cookie_status_tracker.report_success():
+                            self._notify_listeners("cookie_status", "")
 
                         self.logger.info(
                             "[DL %s] 下載完成 (策略=%s, elapsed=%dms, file=%s, size=%s bytes)",
@@ -731,6 +1023,9 @@ class DownloadManager:
                         marked_failed = True
 
                 if marked_failed:
+                    if self.cookie_status_tracker.report_failure(final_diag.code):
+                        self._notify_listeners("cookie_status", "")
+
                     self.logger.error(
                         "[DL %s] 下載最終失敗 | code=%s | title=%s | attempts=%s",
                         short_id,
@@ -760,22 +1055,56 @@ class DownloadManager:
                 if is_cancelled and download_item.status == DownloadStatus.DOWNLOADING:
                     download_item.status = DownloadStatus.CANCELLED
                     download_item.stage = "cancelled"
-                self.active_downloads.pop(download_item.id, None)
-                self._cancel_events.pop(download_item.id, None)
-                item_in_queue = any(it.id == download_item.id for it in self.download_queue)
-                is_completed = (download_item.status == DownloadStatus.COMPLETED)
 
-            # Temp directory cleanup in finally, outside lock
-            if is_completed or not item_in_queue:
-                remove_task_dir(raw_output_dir, download_item.id)
-            else:
-                clean_task_dir_keep_partial(raw_output_dir, download_item.id)
+            performed_full_remove = False
+            performed_partial_clean = False
+
+            while True:
+                action = None
+                with self.queue_lock:
+                    in_queue = any(it.id == download_item.id for it in self.download_queue)
+                    is_completed = (download_item.status == DownloadStatus.COMPLETED)
+
+                    if performed_full_remove:
+                        if self.active_downloads.get(download_item.id) is threading.current_thread():
+                            self.active_downloads.pop(download_item.id, None)
+                        if self._cancel_events.get(download_item.id) is cancel_event:
+                            self._cancel_events.pop(download_item.id, None)
+                        break
+                    elif in_queue and not is_completed and performed_partial_clean:
+                        if self.active_downloads.get(download_item.id) is threading.current_thread():
+                            self.active_downloads.pop(download_item.id, None)
+                        if self._cancel_events.get(download_item.id) is cancel_event:
+                            self._cancel_events.pop(download_item.id, None)
+                        break
+                    else:
+                        if is_completed or not in_queue:
+                            action = "remove_task_dir"
+                        else:
+                            action = "clean_task_dir_keep_partial"
+
+                try:
+                    if action == "remove_task_dir":
+                        remove_task_dir(raw_output_dir, download_item.id)
+                        performed_full_remove = True
+                    elif action == "clean_task_dir_keep_partial":
+                        clean_task_dir_keep_partial(raw_output_dir, download_item.id)
+                        performed_partial_clean = True
+                except Exception as e:
+                    self.logger.debug("Task dir cleanup error in worker finally: %s", e)
+                    with self.queue_lock:
+                        if self.active_downloads.get(download_item.id) is threading.current_thread():
+                            self.active_downloads.pop(download_item.id, None)
+                        if self._cancel_events.get(download_item.id) is cancel_event:
+                            self._cancel_events.pop(download_item.id, None)
+                    break
 
             exiting = self._stopping or process_tracker.tracker.shutting_down
             if not exiting:
                 self.save_queue()
                 flush_logs()
                 self._notify_progress_change(download_item.id)
+                self._notify_listeners("updated", download_item.id)
                 self._process_queue()
 
     def _on_subprocess_progress(self, progress: dict, download_id: str):
@@ -824,6 +1153,7 @@ class DownloadManager:
 
             if should_notify:
                 self._notify_progress_change(download_id)
+                self._notify_listeners("updated", download_id)
         except Exception as e:
             self.logger.error("更新下載進度發生錯誤: %s", e)
 
@@ -902,6 +1232,7 @@ class DownloadManager:
 
         if should_notify:
             self._notify_progress_change(download_id)
+            self._notify_listeners("updated", download_id)
 
     def _notify_progress_change(self, download_id: str):
         if self._is_shutting_down():
@@ -925,9 +1256,18 @@ class DownloadManager:
     def _get_queue_file_path(self) -> Path:
         return self.settings_manager.settings_dir / "download_queue.json"
 
-    def _write_json_with_timeout(self, path: Path, data, timeout: float = 3.0) -> bool:
-        result = [False]
+    def _write_json_with_timeout(self, path: Path, data, timeout: float = 3.0) -> _WriteJsonResult:
         temp_file = path.parent / f"{path.name}.{uuid.uuid4().hex}.tmp"
+        cancelled = [False]
+        success = [False]
+        write_error = [None]
+
+        def _cleanup():
+            try:
+                if temp_file.exists():
+                    temp_file.unlink()
+            except Exception:
+                pass
 
         def _do_write():
             try:
@@ -935,27 +1275,51 @@ class DownloadManager:
                     json.dump(data, f, indent=2, ensure_ascii=False)
                     f.flush()
                     os.fsync(f.fileno())
-                os.replace(temp_file, path)
-                result[0] = True
-            except Exception:
+            except Exception as e:
+                write_error[0] = e
+                _cleanup()
+                return
+
+            with self._write_commit_lock:
+                if cancelled[0]:
+                    _cleanup()
+                    return
                 try:
-                    if temp_file.exists():
-                        temp_file.unlink()
-                except Exception:
-                    pass
+                    os.replace(temp_file, path)
+                    success[0] = True
+                except Exception as e:
+                    write_error[0] = e
+                    _cleanup()
 
         thread = threading.Thread(target=_do_write, daemon=True)
         thread.start()
         thread.join(timeout)
 
-        if not result[0]:
-            try:
-                if temp_file.exists():
-                    temp_file.unlink()
-            except Exception:
-                pass
+        if not success[0]:
+            if write_error[0] is not None:
+                _cleanup()
+                return _WriteJsonResult("error", error=write_error[0])
 
-        return result[0]
+            # Timeout occurred; attempt to mark cancelled under commit lock
+            lock_acquired = self._write_commit_lock.acquire(timeout=0.5)
+            if lock_acquired:
+                try:
+                    if not success[0]:
+                        cancelled[0] = True
+                finally:
+                    self._write_commit_lock.release()
+            else:
+                thread.join(timeout=2.0)
+
+            if success[0]:
+                return _WriteJsonResult("success")
+            if write_error[0] is not None:
+                _cleanup()
+                return _WriteJsonResult("error", error=write_error[0])
+            _cleanup()
+            return _WriteJsonResult("timeout")
+
+        return _WriteJsonResult("success")
 
     def save_queue(self):
         try:
@@ -965,13 +1329,27 @@ class DownloadManager:
                     queue_data = []
                     for item in self.download_queue:
                         item_dict = asdict(item)
-                        item_dict["status"] = item.status.value
+                        if item.id in self._interrupted_task_ids and item.status == DownloadStatus.CANCELLED:
+                            item_dict["status"] = "pending"
+                            item_dict["stage"] = "preparing"
+                            item_dict["progress"] = 0.0
+                            item_dict["speed"] = ""
+                            item_dict["eta"] = ""
+                        else:
+                            item_dict["status"] = item.status.value
                         queue_data.append(item_dict)
 
-                if not self._write_json_with_timeout(self.queue_file, queue_data):
+                res = self._write_json_with_timeout(self.queue_file, queue_data)
+                if res.status == "success":
+                    flush_logs()
+                elif res.status == "timeout":
                     self.logger.warning("寫入下載佇列逾時")
-                    return
-                flush_logs()
+                else:
+                    self.logger.error(
+                        "寫入下載佇列失敗 (%s): %s",
+                        type(res.error).__name__ if res.error else "Unknown",
+                        res.error,
+                    )
         except Exception as e:
             self.logger.error("儲存下載佇列失敗: %s", e)
 
@@ -997,6 +1375,9 @@ class DownloadManager:
                     remove_task_dir(item.output_path, item.id)
                 except Exception as e:
                     self.logger.debug("Failed to remove task dir for item %s: %s", item.id, e)
+
+        for item in removed_items:
+            self._notify_listeners("removed", item.id)
 
         return len(removed_items)
 
@@ -1036,7 +1417,6 @@ class DownloadManager:
 
             self._remove_items(lambda it: it.status == DownloadStatus.CANCELLED)
             self._cleanup_old_failed_downloads()
-            self._process_queue()
         except Exception as e:
             self.logger.error("讀取下載佇列失敗: %s", e)
 
@@ -1057,16 +1437,6 @@ class DownloadManager:
         except Exception as e:
             self.logger.error("讀取歷史紀錄失敗: %s", e)
             return []
-
-    def clear_failed_downloads(self):
-        try:
-            cleared = self._remove_items(lambda item: item.status == DownloadStatus.FAILED)
-            if cleared > 0:
-                self.save_queue()
-                self._notify_queue_change()
-            return cleared
-        except Exception:
-            return 0
 
     def clear_completed_downloads_simple(self):
         try:

@@ -153,6 +153,7 @@ def test_legacy_queue_json_loading(
     queue_file.write_text(json.dumps([legacy_item]), encoding="utf-8")
 
     dm = DownloadManager(sm)
+    dm.start()
     item = dm.get_download_item("1111222233334444")
     assert item is not None
     assert item.audio_format == ""
@@ -949,6 +950,7 @@ def test_empty_output_dir_fails_gracefully_and_frees_slot(
     monkeypatch.setattr(ytdlp_wrapper, "download", mock_download)
 
     dm = DownloadManager(sm)
+    dm.start()
 
     deadline = time.time() + 5.0
     while time.time() < deadline:

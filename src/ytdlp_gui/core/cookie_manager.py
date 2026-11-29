@@ -7,7 +7,7 @@ Date: 18.07.2025
 
 import logging
 import platform
-from typing import Dict, List, Any
+from typing import Any, Dict, List, Optional
 from pathlib import Path
 
 
@@ -69,6 +69,11 @@ class CookieManager:
         paths.append(Path.cwd() / 'cookies.txt')
 
         return [p for p in paths if p.exists()]
+
+    def find_cookie_file(self) -> Optional[Path]:
+        """Find the first existing cookies.txt file according to search priority."""
+        cookie_files = self._get_cookie_file_paths()
+        return cookie_files[0] if cookie_files else None
 
     def add_cookie_file_args(self, args: List[str]) -> None:
         """Append --cookies argument if a cookies.txt file exists"""
@@ -346,4 +351,3 @@ class CookieManager:
             })
 
         return options
-
