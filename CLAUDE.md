@@ -31,6 +31,11 @@
 - 背景事件到畫面只經過 `gui/ui_event_bridge.py`：任意執行緒只放進佇列，主執行緒定時取出（每秒最多 4 次）。背景執行緒不呼叫任何 Tk 方法。
 - 主視窗四頁用 `show_page(key)` 切換；每頁在 `get_smoke_targets` 列出應顯示的具名元件，主要動作按鈕設 `is_primary_action`。尚未改版的畫面設 `is_legacy_view`。
 - 視窗尺寸一律經 `gui/window_geometry.py` 依工作區夾限。
+- 畫面的判斷邏輯放在不匯入 Tk 的模組（`workbench_controller.py`、`queue_view_model.py`），元件只負責呈現。佇列卡原地更新，不銷毀重建。
+- 縮圖一律經 `gui/thumbnail_loader.py`；網址改變時先換回佔位圖。退出順序：事件橋接 → 解析控制器 → 縮圖載入器 → 畫面 → `stop_all_downloads()`。
+- 開啟檔案或資料夾一律經 `utils/shell_actions.py`，不用 `shell=True`。
+- 只在視窗取得焦點時讀剪貼簿；使用者按接受或略過時用提示當下記住的網址，**不可重新讀剪貼簿**；只提示 YouTube 連結。
+- `DownloadItem.progress` 一律是 0–100 的百分比（包含小於 1 的值）。
 - 版本號單一來源是 `src/ytdlp_gui/__init__.py`；`pyproject.toml` 要一致。
 - yt-dlp 一律經由 `core/process_tracker.py` 啟動（呼叫當下用 `process_tracker.tracker`，不可 `from ... import tracker`），離開函式前結束仍在執行的行程再解除登記。更新用的 PowerShell 腳本**不可**納入追蹤。
 - 關閉視窗與更新退出共用 `stop_all_downloads()`：之後不啟動任何新行程、不送 UI 回呼、不 `join` worker 執行緒。
@@ -137,6 +142,11 @@
 ### 介面
 
 - 改色票型別時圖示會跟著壞（預防） → `gui/icons.py` 直接使用 `COLORS` 的值 → `theme.py` 與 `icons.py` 在同一次變更中修改。
+- 提示出現後複製的密碼被送去搜尋（預防） → 按下按鈕時才讀剪貼簿 → 提示當下記住網址，之後只用它。
+- 切到別頁再回來，元件同時顯示互斥的內容 → 用 `winfo_ismapped()` 判斷是否已排版，頁面隱藏時恆為假 → 用 `winfo_manager()`。
+- 縮放視窗後版面沒重算 → `CTkFrame.bind` 綁在內部畫布，`event.widget` 永遠不是該 frame → 不要用事件來源身分過濾。
+- 版面檢查通過但卡片文字被切掉 → 只量具名元件的外框 → 對可見的文字元件逐一比對需求尺寸與實際尺寸。
+- 過期結果的測試空過 → 假解析器在執行時才讀回傳值，兩次查詢拿到同一份資料 → 假物件在呼叫當下固定各次的回傳值。
 - 版面檢查回報按鈕放不下文字，畫面上卻沒截斷 → `CTkButton` 沒設 `width` 時要求寬度是預設 140 → 窄容器內的按鈕設小的 `width`，用 `fill`／`sticky` 撐滿。
 - 改尺寸後第一張截圖有未重繪的白區 → 只呼叫一次 `update()` → 持續處理事件約 0.6 秒再量測與擷圖。
 - `compileall` 通過但程式一匯入就 `NameError` → 型別註記用到未匯入的名稱，編譯檢查不會發現 → 新模組要有匯入它的測試。
