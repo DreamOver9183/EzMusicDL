@@ -19,7 +19,19 @@ from ytdlp_gui.utils.error_translations import analyze_error, is_local_cookie_er
 from ytdlp_gui.utils.logger import flush_logs
 
 from . import process_tracker, ytdlp_wrapper
+from .audio_formats import (
+    COVER_ARGS,
+    DEFAULT_AUDIO_FORMAT,
+    get_audio_format,
+)
 from .cookie_manager import CookieManager, cookie_opts_to_cli
+from .input_classifier import classify_youtube_input
+from .task_files import (
+    clean_task_dir_keep_partial,
+    create_task_dir,
+    move_to_output,
+    remove_task_dir,
+)
 
 _RETRY_KEYWORDS = (
     "sign in",
@@ -63,6 +75,13 @@ class DownloadItem:
     error_title: str = ""
     created_at: float = field(default_factory=time.time)
     completed_at: Optional[float] = None
+    uploader: str = ""
+    thumbnail: str = ""
+    duration_str: str = ""
+    audio_format: str = ""
+    audio_quality_label: str = ""
+    embed_thumbnail: bool = False
+    status_note: str = ""
 
 
 class DownloadManager:
@@ -107,25 +126,50 @@ class DownloadManager:
         format_info: Optional[Dict] = None,
         output_path: Optional[str] = None,
         video_title: Optional[str] = None,
+        audio_format: Optional[str] = None,
+        embed_thumbnail: Optional[bool] = None,
+        uploader: str = "",
+        thumbnail: str = "",
+        duration_str: str = "",
     ) -> str:
-        """Add a new Pure MP3 download to the queue."""
+        """Add a new download to the queue with format selection and thumbnail embedding."""
+        classified = classify_youtube_input(url)
+        if classified.kind == "playlist_url" and not classified.video_id:
+            raise ValueError(f"無法直接下載播放清單網址：{url}")
+
         resolved_output = output_path or self.settings_manager.get_output_directory()
-        mp3_format = {
+
+        if audio_format is None:
+            audio_format = self.settings_manager.get("default_audio_format", DEFAULT_AUDIO_FORMAT)
+        if embed_thumbnail is None:
+            embed_thumbnail = bool(self.settings_manager.get("embed_thumbnail", True))
+
+        fmt_obj = get_audio_format(audio_format)
+        chosen_format_key = fmt_obj.key
+        quality_label = fmt_obj.label
+
+        generated_format_info = {
             "audio_only": True,
-            "audio_format": "mp3",
-            "audio_quality": "0",
-            "format_id": "bestaudio/best",
+            "audio_format": fmt_obj.ext,
+            "audio_quality": fmt_obj.stored_quality,
+            "format_id": fmt_obj.format_spec,
         }
         if format_info:
-            mp3_format.update(format_info)
-            mp3_format["audio_only"] = True
-            mp3_format["audio_format"] = "mp3"
+            combined = format_info.copy()
+            combined.update(generated_format_info)
+            generated_format_info = combined
 
         download_item = DownloadItem(
             url=url,
-            format_info=mp3_format,
+            format_info=generated_format_info,
             output_path=resolved_output,
             stage="preparing",
+            uploader=uploader,
+            thumbnail=thumbnail,
+            duration_str=duration_str,
+            audio_format=chosen_format_key,
+            audio_quality_label=quality_label,
+            embed_thumbnail=embed_thumbnail,
         )
 
         if video_title:
@@ -137,11 +181,12 @@ class DownloadManager:
             self.download_queue.append(download_item)
 
         self.logger.info(
-            "加入下載佇列: %s (id=%s, url=%s, out=%s)",
+            "加入下載佇列: %s (id=%s, url=%s, out=%s, format=%s)",
             download_item.title,
             download_item.id[:8],
             url,
             resolved_output,
+            chosen_format_key,
         )
         self.log_download_event("ADDED", url, download_item.title)
 
@@ -175,6 +220,7 @@ class DownloadManager:
     def stop_all_downloads(self):
         self._stopping = True
         events_to_set = []
+        active_task_dirs = []
         with self.queue_lock:
             for item in self.download_queue:
                 if item.status == DownloadStatus.DOWNLOADING:
@@ -183,11 +229,19 @@ class DownloadManager:
                     evt = self._cancel_events.get(item.id)
                     if evt is not None:
                         events_to_set.append(evt)
+                    active_task_dirs.append((item.output_path, item.id))
 
         for evt in events_to_set:
             evt.set()
 
         process_tracker.tracker.shutdown()
+
+        for out_path, tid in active_task_dirs:
+            try:
+                clean_task_dir_keep_partial(out_path, tid)
+            except Exception as e:
+                self.logger.debug("stop_all_downloads cleanup error: %s", e)
+
         self.save_queue()
 
     def _get_video_info(self, download_item: DownloadItem):
@@ -244,6 +298,13 @@ class DownloadManager:
             if info:
                 download_item.title = info.get("title") or "未命名歌曲"
                 download_item.file_size = ytdlp_wrapper.format_bytes(info.get("filesize") or 0)
+                if not download_item.uploader:
+                    download_item.uploader = info.get("uploader") or info.get("channel") or "YouTube 頻道"
+                if not download_item.thumbnail:
+                    download_item.thumbnail = ytdlp_wrapper._pick_thumbnail(info)
+                if not download_item.duration_str:
+                    dur = info.get("duration")
+                    download_item.duration_str = info.get("duration_string") or ytdlp_wrapper._format_duration(dur)
             else:
                 download_item.title = "未命名歌曲"
         except Exception as e:
@@ -269,6 +330,7 @@ class DownloadManager:
                     item.error_code = ""
                     item.error_title = ""
                     item.error_message = ""
+                    item.status_note = ""
 
                     cancel_event = threading.Event()
                     self._cancel_events[item.id] = cancel_event
@@ -288,7 +350,7 @@ class DownloadManager:
         for item, thread in to_start:
             try:
                 thread.start()
-                self.logger.info("開始下載 MP3: %s (id=%s)", item.title, item.id[:8])
+                self.logger.info("開始下載: %s (id=%s)", item.title, item.id[:8])
                 self._notify_progress_change(item.id)
             except Exception as e:
                 diag = analyze_error(e)
@@ -313,6 +375,7 @@ class DownloadManager:
                 cancel_event = threading.Event()
 
         short_id = download_item.id[:8]
+        raw_output_dir = download_item.output_path or ""
         cookie_browsers = [None, "firefox", "edge", "chrome"]
         primary_error: Optional[Exception] = None
         last_error: Optional[Exception] = None
@@ -320,6 +383,7 @@ class DownloadManager:
         success = False
         is_cancelled = False
         marked_failed = False
+        cover_degraded = False
 
         try:
             for idx, browser in enumerate(cookie_browsers, 1):
@@ -355,14 +419,31 @@ class DownloadManager:
                 )
                 attempt_started = time.perf_counter()
                 try:
+                    clean_task_dir_keep_partial(raw_output_dir, download_item.id)
+                    task_dir = create_task_dir(raw_output_dir, download_item.id)
+                except Exception as e:
+                    self.logger.error("[DL %s] 建立任務暫存夾失敗: %s", short_id, e)
+                    last_error = e
+                    if primary_error is None:
+                        primary_error = e
+                    break
+
+                try:
+                    use_cover = bool(download_item.embed_thumbnail and not cover_degraded)
                     extra_args, format_spec, output_template = self._prepare_ydl_options(
                         download_item,
+                        task_dir=task_dir,
                         browser=browser,
                         use_cookies=browser is not None,
                         cookie_opts=cookie_opts,
+                        use_cover=use_cover,
                     )
 
+                    latest_payload: Dict = {}
+
                     def progress_callback(p):
+                        latest_payload.clear()
+                        latest_payload.update(p)
                         self._on_subprocess_progress(p, download_item.id)
 
                     exit_code = ytdlp_wrapper.download(
@@ -383,9 +464,108 @@ class DownloadManager:
                         is_cancelled = True
                         break
 
+                    # Cover fallback: if failed due to cover error, retry once immediately without cover
+                    if exit_code != 0 and use_cover and latest_payload.get("cover_failed"):
+                        cover_degraded = True
+                        self.logger.warning(
+                            "[DL %s] 封面嵌入失敗，同策略重試不帶封面 (rc=%s)",
+                            short_id,
+                            exit_code,
+                        )
+                        if (
+                            cancel_event.is_set()
+                            or self._stopping
+                            or process_tracker.tracker.shutting_down
+                            or download_item.status == DownloadStatus.CANCELLED
+                        ):
+                            is_cancelled = True
+                            break
+
+                        clean_task_dir_keep_partial(raw_output_dir, download_item.id)
+
+                        if (
+                            cancel_event.is_set()
+                            or self._stopping
+                            or process_tracker.tracker.shutting_down
+                            or download_item.status == DownloadStatus.CANCELLED
+                        ):
+                            is_cancelled = True
+                            break
+
+                        retry_args, retry_spec, retry_template = self._prepare_ydl_options(
+                            download_item,
+                            task_dir=task_dir,
+                            browser=browser,
+                            use_cookies=browser is not None,
+                            cookie_opts=cookie_opts,
+                            use_cover=False,
+                        )
+                        latest_payload.clear()
+                        exit_code = ytdlp_wrapper.download(
+                            download_item.url,
+                            retry_template,
+                            retry_spec,
+                            extra_args=retry_args,
+                            progress_callback=progress_callback,
+                            cancel_event=cancel_event,
+                        )
+
+                    if (
+                        cancel_event.is_set()
+                        or self._stopping
+                        or process_tracker.tracker.shutting_down
+                        or download_item.status == DownloadStatus.CANCELLED
+                    ):
+                        is_cancelled = True
+                        break
+
                     if exit_code == 0:
                         elapsed_ms = int((time.perf_counter() - attempt_started) * 1000)
                         now = time.time()
+
+                        # Locate output file in task_dir top-level only (no rglob, exclude symlinks/reparse)
+                        expected_ext = (
+                            get_audio_format(download_item.audio_format).ext
+                            if download_item.audio_format
+                            else "mp3"
+                        )
+                        target_file: Optional[Path] = None
+
+                        payload_filepath = latest_payload.get("filepath")
+                        if payload_filepath:
+                            c = Path(payload_filepath)
+                            try:
+                                if c.exists() and c.is_file() and c.resolve().is_relative_to(task_dir.resolve()):
+                                    target_file = c
+                            except Exception:
+                                pass
+
+                        if target_file is None:
+                            candidates = []
+                            try:
+                                with os.scandir(task_dir) as it:
+                                    for entry in it:
+                                        try:
+                                            if entry.is_symlink():
+                                                continue
+                                            st = entry.stat(follow_symlinks=False)
+                                            if getattr(st, "st_file_attributes", 0) & 0x0400:
+                                                continue
+                                            if entry.is_file(follow_symlinks=False):
+                                                p = Path(entry.path)
+                                                if p.suffix.lower() == f".{expected_ext.lower()}":
+                                                    candidates.append(p)
+                                        except OSError:
+                                            continue
+                            except OSError:
+                                pass
+                            if len(candidates) == 1:
+                                target_file = candidates[0]
+
+                        if target_file is None:
+                            raise Exception("下載程式回報成功但找不到輸出檔")
+
+                        # Lock check before moving
                         with self.queue_lock:
                             if (
                                 download_item.status == DownloadStatus.CANCELLED
@@ -398,25 +578,45 @@ class DownloadManager:
                                 is_cancelled = True
                                 break
 
+                        # Move file outside lock
+                        output_dir = Path(raw_output_dir)
+                        final_dest = move_to_output(target_file, output_dir)
+                        saved_size = final_dest.stat().st_size
+                        formatted_size = ytdlp_wrapper.format_bytes(saved_size)
+
+                        with self.queue_lock:
+                            if (
+                                download_item.status == DownloadStatus.CANCELLED
+                                or cancel_event.is_set()
+                                or self._stopping
+                            ):
+                                # File remains in output_dir, status remains cancelled
+                                if download_item.status == DownloadStatus.DOWNLOADING:
+                                    download_item.status = DownloadStatus.CANCELLED
+                                    download_item.stage = "cancelled"
+                                is_cancelled = True
+                                break
+
                             download_item.status = DownloadStatus.COMPLETED
                             download_item.stage = "completed"
                             download_item.completed_at = now
+                            download_item.saved_filepath = str(final_dest)
+                            download_item.file_size = formatted_size
                             download_item.progress = 100.0
                             download_item.speed = ""
                             download_item.eta = ""
                             download_item.error_code = ""
                             download_item.error_title = ""
                             download_item.error_message = ""
-                            success = True
 
-                        saved_size = 0
-                        if download_item.saved_filepath:
-                            try:
-                                p = Path(download_item.saved_filepath)
-                                if p.exists():
-                                    saved_size = p.stat().st_size
-                            except Exception:
-                                pass
+                            # Set status_note inside queue_lock on completion
+                            if download_item.embed_thumbnail and (
+                                cover_degraded
+                                or (use_cover and latest_payload.get("cover_embedded") is False)
+                            ):
+                                download_item.status_note = "封面未嵌入"
+
+                            success = True
 
                         self.logger.info(
                             "[DL %s] 下載完成 (策略=%s, elapsed=%dms, file=%s, size=%s bytes)",
@@ -432,10 +632,11 @@ class DownloadManager:
                             f"{download_item.title} | strategy={strategy} | size={saved_size}B",
                         )
 
+                        quality_label = download_item.audio_quality_label or "MP3"
                         if self.notification_manager:
                             self.notification_manager.show_success(
                                 "下載完成",
-                                f"「{download_item.title}」已存成 MP3 音樂檔！",
+                                f"「{download_item.title}」已存成 {quality_label} 音樂檔！",
                             )
 
                         break
@@ -531,7 +732,7 @@ class DownloadManager:
 
                 if marked_failed:
                     self.logger.error(
-                        "[DL %s] MP3 下載最終失敗 | code=%s | title=%s | attempts=%s",
+                        "[DL %s] 下載最終失敗 | code=%s | title=%s | attempts=%s",
                         short_id,
                         final_diag.code,
                         final_diag.title,
@@ -561,6 +762,14 @@ class DownloadManager:
                     download_item.stage = "cancelled"
                 self.active_downloads.pop(download_item.id, None)
                 self._cancel_events.pop(download_item.id, None)
+                item_in_queue = any(it.id == download_item.id for it in self.download_queue)
+                is_completed = (download_item.status == DownloadStatus.COMPLETED)
+
+            # Temp directory cleanup in finally, outside lock
+            if is_completed or not item_in_queue:
+                remove_task_dir(raw_output_dir, download_item.id)
+            else:
+                clean_task_dir_keep_partial(raw_output_dir, download_item.id)
 
             exiting = self._stopping or process_tracker.tracker.shutting_down
             if not exiting:
@@ -589,13 +798,13 @@ class DownloadManager:
                 if not item or item.status == DownloadStatus.CANCELLED:
                     return
 
-                if "stage" in progress:
-                    item.stage = progress["stage"]
-                if "filepath" in progress and progress["filepath"]:
-                    item.saved_filepath = progress["filepath"]
+                stage = progress.get("stage")
+                if stage and stage != "completed":
+                    item.stage = stage
 
                 percent = progress.get("percent", item.progress)
-                item.progress = percent
+                if stage != "completed":
+                    item.progress = percent
                 item.speed = progress.get("speed", "")
                 item.eta = progress.get("eta", "")
 
@@ -621,22 +830,38 @@ class DownloadManager:
     def _prepare_ydl_options(
         self,
         download_item: DownloadItem,
+        task_dir: Path,
         browser: str = None,
         use_cookies: bool = False,
         cookie_opts: Optional[Dict] = None,
+        use_cover: bool = True,
     ):
-        """Always prepare pure high-quality MP3 extraction arguments."""
-        output_path = Path(download_item.output_path)
-        output_path.mkdir(parents=True, exist_ok=True)
-        output_template = str(output_path / "%(title)s.%(ext)s")
+        """Prepare format-specific audio extraction arguments and paths."""
+        output_template = "%(title)s.%(ext)s"
 
         extra_args = [
+            "--paths",
+            f"home:{task_dir.resolve()}",
             "--no-playlist",
-            "--extract-audio",
-            "--audio-format",
-            "mp3",
-            "--audio-quality",
-            "0",
+        ]
+
+        if download_item.audio_format:
+            fmt_obj = get_audio_format(download_item.audio_format)
+            format_spec = fmt_obj.format_spec
+            extra_args.extend(list(fmt_obj.extract_args))
+            if use_cover and download_item.embed_thumbnail:
+                extra_args.extend(list(COVER_ARGS))
+        else:
+            format_spec = "bestaudio/best"
+            extra_args.extend([
+                "--extract-audio",
+                "--audio-format",
+                "mp3",
+                "--audio-quality",
+                "0",
+            ])
+
+        extra_args.extend([
             "--add-metadata",
             "--windows-filenames",
             "--no-check-certificate",
@@ -644,7 +869,7 @@ class DownloadManager:
             "Accept-Language: zh-TW,zh;q=0.9,en;q=0.8",
             "--add-header",
             "User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
-        ]
+        ])
 
         if use_cookies and browser:
             resolved_opts = (
@@ -657,7 +882,7 @@ class DownloadManager:
         else:
             self.cookie_manager.add_cookie_file_args(extra_args)
 
-        return extra_args, "bestaudio/best", output_template
+        return extra_args, format_spec, output_template
 
     def _cancel_download(self, download_id: str):
         event_to_cancel = None
@@ -750,6 +975,31 @@ class DownloadManager:
         except Exception as e:
             self.logger.error("儲存下載佇列失敗: %s", e)
 
+    def _remove_items(self, predicate: Callable[[DownloadItem], bool]) -> int:
+        """
+        Unified queue removal helper. Filters queue under queue_lock,
+        and removes task directories outside the lock for items not actively downloading.
+        """
+        removed_items = []
+        with self.queue_lock:
+            new_queue = []
+            for item in self.download_queue:
+                if predicate(item):
+                    removed_items.append(item)
+                else:
+                    new_queue.append(item)
+            self.download_queue = new_queue
+            active_ids = set(self.active_downloads.keys())
+
+        for item in removed_items:
+            if item.id not in active_ids:
+                try:
+                    remove_task_dir(item.output_path, item.id)
+                except Exception as e:
+                    self.logger.debug("Failed to remove task dir for item %s: %s", item.id, e)
+
+        return len(removed_items)
+
     def load_queue(self):
         try:
             if not self.queue_file.exists():
@@ -769,8 +1019,10 @@ class DownloadManager:
                 item_dict["status"] = status
                 download_item = DownloadItem(**item_dict)
 
-                if download_item.status == DownloadStatus.CANCELLED:
-                    continue
+                if not download_item.audio_format:
+                    if not download_item.audio_quality_label:
+                        download_item.audio_quality_label = "MP3"
+
                 if download_item.status == DownloadStatus.DOWNLOADING:
                     download_item.status = DownloadStatus.PENDING
                     download_item.stage = "preparing"
@@ -782,6 +1034,7 @@ class DownloadManager:
             with self.queue_lock:
                 self.download_queue = loaded_items
 
+            self._remove_items(lambda it: it.status == DownloadStatus.CANCELLED)
             self._cleanup_old_failed_downloads()
             self._process_queue()
         except Exception as e:
@@ -791,15 +1044,10 @@ class DownloadManager:
         try:
             current_time = time.time()
             cleanup_threshold = 24 * 60 * 60
-            with self.queue_lock:
-                self.download_queue = [
-                    item
-                    for item in self.download_queue
-                    if not (
-                        item.status == DownloadStatus.FAILED
-                        and current_time - item.created_at > cleanup_threshold
-                    )
-                ]
+            self._remove_items(
+                lambda item: item.status == DownloadStatus.FAILED
+                and current_time - item.created_at > cleanup_threshold
+            )
         except Exception as e:
             self.logger.error("清理過期失敗佇列錯誤: %s", e)
 
@@ -812,12 +1060,7 @@ class DownloadManager:
 
     def clear_failed_downloads(self):
         try:
-            with self.queue_lock:
-                before = len(self.download_queue)
-                self.download_queue = [
-                    item for item in self.download_queue if item.status != DownloadStatus.FAILED
-                ]
-                cleared = before - len(self.download_queue)
+            cleared = self._remove_items(lambda item: item.status == DownloadStatus.FAILED)
             if cleared > 0:
                 self.save_queue()
                 self._notify_queue_change()
@@ -827,19 +1070,13 @@ class DownloadManager:
 
     def clear_completed_downloads_simple(self):
         try:
-            with self.queue_lock:
-                before = len(self.download_queue)
-                self.download_queue = [
-                    item
-                    for item in self.download_queue
-                    if item.status
-                    not in [
-                        DownloadStatus.COMPLETED,
-                        DownloadStatus.FAILED,
-                        DownloadStatus.CANCELLED,
-                    ]
+            return self._remove_items(
+                lambda item: item.status in [
+                    DownloadStatus.COMPLETED,
+                    DownloadStatus.FAILED,
+                    DownloadStatus.CANCELLED,
                 ]
-                return before - len(self.download_queue)
+            )
         except Exception:
             return 0
 

@@ -131,6 +131,27 @@ def call_with_timeout(fn, *args, timeout: float = 3.0, **kwargs):
     return res[0] if res else None
 
 
+def _simulate_successful_download(extra_args=None, progress_callback=None, ext="mp3"):
+    """Helper to simulate successful download with output file in task dir."""
+    task_dir = None
+    if extra_args:
+        for idx, arg in enumerate(extra_args):
+            if arg == "--paths" and idx + 1 < len(extra_args):
+                val = extra_args[idx + 1]
+                if val.startswith("home:"):
+                    task_dir = Path(val[5:])
+                    break
+            elif str(arg).startswith("--paths=home:"):
+                task_dir = Path(str(arg).split("home:", 1)[1])
+                break
+    if task_dir:
+        task_dir.mkdir(parents=True, exist_ok=True)
+        out_file = task_dir / f"fake_output.{ext}"
+        out_file.write_bytes(b"dummy audio content")
+        if progress_callback:
+            progress_callback({"stage": "completed", "percent": 100.0, "filepath": str(out_file)})
+
+
 def test_stop_all_downloads_deadlock_regression(monkeypatch: pytest.MonkeyPatch, app_root: Path):
     sm = SettingsManager()
     dm = DownloadManager(sm)
@@ -416,6 +437,9 @@ def test_single_cancel_starts_next_pending(monkeypatch: pytest.MonkeyPatch, app_
                 cancel_event.wait(timeout=5.0)
             return -1
         elif "second" in url:
+            extra_args = kwargs.get("extra_args") or (args[2] if len(args) > 2 else None)
+            progress_callback = kwargs.get("progress_callback") or (args[3] if len(args) > 3 else None)
+            _simulate_successful_download(extra_args, progress_callback=progress_callback)
             second_started.set()
             return 0
         return 0
@@ -447,6 +471,7 @@ def test_progress_callback_lock_not_held(monkeypatch: pytest.MonkeyPatch, app_ro
         assert callback_registered.wait(timeout=5.0), "Callback was not registered in time"
         if progress_callback:
             progress_callback({"percent": 50.0, "stage": "downloading"})
+        _simulate_successful_download(extra_args, progress_callback=progress_callback)
         worker_finished.set()
         return 0
 

@@ -48,6 +48,9 @@ def test_offline_guard_blocks_wrapper_functions(offline_violation):
     with pytest.raises(offline_violation):
         ytdlp_wrapper.search_youtube("never gonna give you up")
 
+    with pytest.raises(offline_violation):
+        ytdlp_wrapper.extract_playlist_entries("https://www.youtube.com/playlist?list=PLdummy")
+
 
 def test_offline_guard_blocks_socket_connections(offline_violation):
     """Verify that socket network calls are blocked by default in offline tests."""

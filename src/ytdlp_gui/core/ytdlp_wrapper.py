@@ -10,8 +10,10 @@ import os
 import platform
 import re
 import subprocess
+import tempfile
 import threading
 import time
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Tuple
 
@@ -24,6 +26,15 @@ logger = logging.getLogger(__name__)
 _last_error = threading.local()
 _last_warnings = threading.local()
 _last_stderr = threading.local()
+
+
+@dataclass
+class PlaylistResult:
+    title: str = ""
+    entries: List[dict] = field(default_factory=list)
+    truncated: bool = False
+    skipped_count: int = 0
+    error: str = ""
 
 
 def _set_last_error(msg: str):
@@ -145,9 +156,11 @@ def _pick_thumbnail(entry: dict) -> str:
 def _normalize_entry(entry: dict, fallback_url: str = "") -> Optional[dict]:
     if not isinstance(entry, dict):
         return None
-    vid = entry.get("id") or ""
+    vid = str(entry.get("id") or "").strip()
     url = entry.get("webpage_url") or entry.get("url") or fallback_url
-    if url and not str(url).startswith("http"):
+    if not url and vid:
+        url = f"https://www.youtube.com/watch?v={vid}"
+    elif url and not str(url).startswith("http"):
         if vid:
             url = f"https://www.youtube.com/watch?v={vid}"
         else:
@@ -165,7 +178,7 @@ def _normalize_entry(entry: dict, fallback_url: str = "") -> Optional[dict]:
         "duration": duration or 0,
         "duration_str": duration_str,
         "thumbnail": _pick_thumbnail(entry),
-        "url": url,
+        "url": str(url),
     }
 
 
@@ -449,6 +462,197 @@ def get_playlist_info(url: str, extra_args: List[str] = None) -> dict:
     return {}
 
 
+def extract_playlist_entries(
+    url: str,
+    max_entries: int = 50,
+    extra_args: List[str] = None,
+    timeout: int = 30,
+) -> PlaylistResult:
+    """
+    Extract playlist entries up to max_entries without downloading.
+    Skips private/deleted items. Sets last error and diagnostics.
+    """
+    clean_url = (url or "").strip()
+    if not clean_url:
+        _set_last_error("請輸入播放清單網址")
+        _set_last_diagnostics([], "")
+        return PlaylistResult(error="請輸入播放清單網址")
+
+    cmd = [
+        find_ytdlp(),
+        "--flat-playlist",
+        "--dump-single-json",
+        "--playlist-end",
+        str(max_entries + 1),
+        "--no-check-certificate",
+        "--add-header",
+        "Accept-Language: zh-TW,zh;q=0.9,en;q=0.8",
+    ]
+    cmd.extend(_ffmpeg_args())
+    if extra_args:
+        cmd.extend(extra_args)
+    cmd.append(clean_url)
+
+    logger.info(
+        "[PLAYLIST] 開始解析 (max=%d, timeout=%ss, url=%s) | cmd=%s",
+        max_entries,
+        timeout,
+        clean_url,
+        _cmd_str(cmd),
+    )
+    started = time.perf_counter()
+    proc = None
+    try:
+        proc = process_tracker.tracker.spawn(
+            cmd,
+            group="parse",
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            creationflags=_create_no_window_flag(),
+            env=_subprocess_env(),
+        )
+        try:
+            stdout_text, stderr_text = proc.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            process_tracker.kill_process_tree(proc)
+            try:
+                proc.communicate(timeout=5)
+            except Exception:
+                pass
+            elapsed_ms = int((time.perf_counter() - started) * 1000)
+            if process_tracker.tracker.was_terminated(proc):
+                logger.info("[PLAYLIST] 已取消 (elapsed=%dms, url=%s)", elapsed_ms, clean_url)
+                _set_last_error("已取消")
+                return PlaylistResult(error="已取消")
+            msg = f"播放清單解析逾時 ({timeout}s)，請檢查網路連線後再試一次"
+            _set_last_error(msg)
+            _set_last_diagnostics([], msg)
+            logger.warning("[PLAYLIST] 逾時 (elapsed=%dms, url=%s)", elapsed_ms, clean_url)
+            return PlaylistResult(error=msg)
+
+        if process_tracker.tracker.was_terminated(proc):
+            elapsed_ms = int((time.perf_counter() - started) * 1000)
+            logger.info("[PLAYLIST] 已取消 (elapsed=%dms, url=%s)", elapsed_ms, clean_url)
+            _set_last_error("已取消")
+            return PlaylistResult(error="已取消")
+
+        elapsed_ms = int((time.perf_counter() - started) * 1000)
+        stderr_raw = (stderr_text or "").strip()
+        stderr_lines, warnings = _split_stderr_lines(stderr_raw)
+        _set_last_diagnostics(warnings, stderr_raw[:4000])
+        _log_stderr_lines(stderr_lines, "[PLAYLIST]")
+
+        if proc.returncode != 0:
+            msg = _extract_primary_error(stderr_lines, fallback=(stdout_text or ""))
+            diag = analyze_error(msg)
+            err_msg = msg or f"播放清單解析失敗 (code={proc.returncode})"
+            _set_last_error(err_msg)
+            logger.error(
+                "[PLAYLIST] 失敗 (rc=%s, elapsed=%dms, err_code=%s, warnings=%d): %s",
+                proc.returncode,
+                elapsed_ms,
+                diag.code,
+                len(warnings),
+                stderr_raw[:4000] or err_msg,
+            )
+            return PlaylistResult(error=err_msg)
+
+        raw = (stdout_text or "").strip()
+        if not raw:
+            err_msg = "播放清單無回傳資料"
+            _set_last_error(err_msg)
+            logger.warning("[PLAYLIST] 回傳空結果 (elapsed=%dms, url=%s)", elapsed_ms, clean_url)
+            return PlaylistResult(error=err_msg)
+
+        data = json.loads(raw)
+        if not isinstance(data, dict):
+            err_msg = "無法解析播放清單資料"
+            _set_last_error(err_msg)
+            return PlaylistResult(error=err_msg)
+
+        raw_entries = data.get("entries")
+        title = (data.get("title") or "未命名播放清單").strip()
+
+        if raw_entries is None:
+            single_entry = _normalize_entry(data, fallback_url=clean_url)
+            if single_entry:
+                _set_last_error("")
+                return PlaylistResult(
+                    title=data.get("title") or single_entry.get("title") or "單曲",
+                    entries=[single_entry],
+                    truncated=False,
+                    skipped_count=0,
+                    error="",
+                )
+            err_msg = "不是有效的播放清單或影片"
+            _set_last_error(err_msg)
+            return PlaylistResult(error=err_msg)
+
+        skipped_count = 0
+        valid_entries: List[dict] = []
+        for entry in raw_entries:
+            if not isinstance(entry, dict):
+                skipped_count += 1
+                continue
+
+            entry_title = (entry.get("title") or "").strip()
+            availability = (entry.get("availability") or "").strip().lower()
+
+            if (
+                not entry_title
+                or entry_title in ("[Private video]", "[Deleted video]")
+                or availability == "private"
+            ):
+                skipped_count += 1
+                continue
+
+            norm = _normalize_entry(entry)
+            if norm:
+                valid_entries.append(norm)
+            else:
+                skipped_count += 1
+
+        truncated = len(raw_entries) > max_entries
+        final_entries = valid_entries[:max_entries]
+
+        _set_last_error("")
+        logger.info(
+            "[PLAYLIST] 解析完成: 總共 %d 筆有效 (略過 %d 筆, truncated=%s, elapsed=%dms, title=%s)",
+            len(final_entries),
+            skipped_count,
+            truncated,
+            elapsed_ms,
+            title,
+        )
+        return PlaylistResult(
+            title=title,
+            entries=final_entries,
+            truncated=truncated,
+            skipped_count=skipped_count,
+            error="",
+        )
+    except process_tracker.ProcessCancelled:
+        elapsed_ms = int((time.perf_counter() - started) * 1000)
+        logger.info("[PLAYLIST] 已取消 (elapsed=%dms, url=%s)", elapsed_ms, clean_url)
+        _set_last_error("已取消")
+        return PlaylistResult(error="已取消")
+    except Exception as e:
+        elapsed_ms = int((time.perf_counter() - started) * 1000)
+        msg = str(e)
+        _set_last_error(msg)
+        _set_last_diagnostics([], msg)
+        logger.error("[PLAYLIST] 例外 (elapsed=%dms): %s", elapsed_ms, e, exc_info=True)
+        return PlaylistResult(error=msg)
+    finally:
+        if proc is not None:
+            if proc.poll() is None:
+                process_tracker.kill_process_tree(proc)
+            process_tracker.tracker.release(proc)
+
+
 _PROGRESS_RE = re.compile(
     r"\[download\]\s+(\d+(?:\.\d+)?)%"
     r"(?:\s+of\s+~?\s*(\d+(?:\.\d+)?\s*[KMGTP]?i?B))?"
@@ -529,6 +733,11 @@ def download(
 ) -> int:
     """Download audio using yt-dlp subprocess with UTF-8 output parsing and rich logging."""
     ytdlp_exe = find_ytdlp()
+
+    fd, path_file = tempfile.mkstemp(prefix="ezdl_path_", suffix=".txt")
+    os.close(fd)
+    escaped_path = path_file.replace("%", "%%")
+
     cmd = [
         ytdlp_exe,
         "--newline",
@@ -539,6 +748,7 @@ def download(
         format_spec,
     ]
     cmd.extend(_ffmpeg_args())
+    cmd.extend(["--print-to-file", "after_move:filepath", escaped_path])
     if extra_args:
         cmd.extend(extra_args)
     cmd.append(url)
@@ -554,9 +764,12 @@ def download(
     flags = _create_no_window_flag()
     stderr_lines: List[str] = []
     warning_lines: List[str] = []
+    error_lines: List[str] = []
     last_error_line = ""
     detected_filepath = ""
     logged_milestones = set()
+    saw_thumbnail_added = False
+    last_postprocessor = ""
 
     proc = None
     try:
@@ -578,11 +791,22 @@ def download(
             return False
 
         def _collect_stderr():
+            nonlocal saw_thumbnail_added, last_postprocessor
             for raw_line in iter(proc.stderr.readline, b""):
                 line = raw_line.decode("utf-8", errors="replace").strip()
                 if not line:
                     continue
                 stderr_lines.append(line)
+                if "ERROR:" in line:
+                    error_lines.append(line)
+                if line.startswith("[EmbedThumbnail]") and "Adding thumbnail" in line:
+                    saw_thumbnail_added = True
+                if line.startswith("[download]") or "[download]" in line:
+                    last_postprocessor = ""
+                for post_marker in ("[ExtractAudio]", "[Metadata]", "[ThumbnailsConvertor]", "[EmbedThumbnail]", "[Fixup"):
+                    if line.startswith(post_marker):
+                        last_postprocessor = post_marker
+                        break
                 if "WARNING:" in line:
                     warning_lines.append(line)
                     logger.warning("[CMD_WARN] %s", line[:500])
@@ -607,6 +831,7 @@ def download(
                 continue
 
             if "ERROR:" in line:
+                error_lines.append(line)
                 logger.error("yt-dlp: %s", line[:500])
                 last_error_line = line
             elif "WARNING:" in line:
@@ -615,13 +840,35 @@ def download(
             elif any(marker in line for marker in _LIFECYCLE_MARKERS):
                 logger.info("[YTDLP] %s", line[:400])
 
+            if line.startswith("[download]") or "[download]" in line:
+                last_postprocessor = ""
+
             dest_match = _DEST_RE.search(line)
             if dest_match:
                 candidate = dest_match.group(1).strip()
-                if candidate.lower().endswith(".mp3"):
+                if candidate.lower().endswith((".mp3", ".m4a", ".opus")):
                     detected_filepath = candidate
 
-            if "[ExtractAudio]" in line or "[Metadata]" in line or "[EmbedThumbnail]" in line:
+            if line.startswith("[EmbedThumbnail]") and "Adding thumbnail" in line:
+                saw_thumbnail_added = True
+
+            for post_marker in ("[ExtractAudio]", "[Metadata]", "[ThumbnailsConvertor]", "[EmbedThumbnail]", "[Fixup"):
+                if line.startswith(post_marker):
+                    last_postprocessor = post_marker
+                    break
+
+            if line.startswith("[EmbedThumbnail]"):
+                if progress_callback and not _is_cancelled():
+                    update = {"stage": "embedding_cover", "percent": 94.0}
+                    if detected_filepath:
+                        update["filepath"] = detected_filepath
+                    progress_callback(update)
+                continue
+
+            if line.startswith("[ThumbnailsConvertor]"):
+                continue
+
+            if line.startswith(("[ExtractAudio]", "[Metadata]")):
                 if progress_callback and not _is_cancelled():
                     update = {"stage": "converting", "percent": 94.0}
                     if detected_filepath:
@@ -662,12 +909,28 @@ def download(
         full_stderr = "\n".join(stderr_lines)
         _set_last_diagnostics(warning_lines, full_stderr[:8000])
 
+        printed_filepath = ""
+        if os.path.exists(path_file):
+            try:
+                with open(path_file, "r", encoding="utf-8", errors="replace") as f:
+                    lines = [ln.strip() for ln in f if ln.strip()]
+                    if lines:
+                        printed_filepath = lines[-1]
+            except Exception:
+                pass
+
+        final_filepath = ""
+        if printed_filepath and os.path.exists(printed_filepath):
+            final_filepath = printed_filepath
+        elif detected_filepath and os.path.exists(detected_filepath):
+            final_filepath = detected_filepath
+
         if proc.returncode == 0:
             _set_last_error("")
             file_size = 0
-            if detected_filepath:
+            if final_filepath:
                 try:
-                    p = Path(detected_filepath)
+                    p = Path(final_filepath)
                     if p.exists():
                         file_size = p.stat().st_size
                 except Exception:
@@ -676,13 +939,17 @@ def download(
                 "[CMD_OK] 下載與轉檔完成 (elapsed=%dms, warnings=%d, file=%s, size=%s bytes)",
                 elapsed_ms,
                 len(warning_lines),
-                detected_filepath or "(unknown)",
+                final_filepath or "(unknown)",
                 file_size,
             )
             if progress_callback and not _is_cancelled():
-                done_payload = {"percent": 100.0, "stage": "completed"}
-                if detected_filepath:
-                    done_payload["filepath"] = detected_filepath
+                done_payload = {
+                    "percent": 100.0,
+                    "stage": "completed",
+                    "cover_embedded": saw_thumbnail_added,
+                }
+                if final_filepath:
+                    done_payload["filepath"] = final_filepath
                 progress_callback(done_payload)
         else:
             reason = _extract_primary_error(stderr_lines, fallback=last_error_line)
@@ -698,8 +965,31 @@ def download(
                 reason,
             )
             _set_last_error(reason)
+
+            cmd_has_embed = any("--embed-thumbnail" in str(arg) for arg in cmd)
+            if cmd_has_embed:
+                cover_kws = ("thumbnail", "cover art", "mutagen", "atomicparsley")
+                rule1 = any(any(kw in err_line.lower() for kw in cover_kws) for err_line in error_lines)
+                if rule1:
+                    cover_failed = True
+                else:
+                    download_err_kws = ("http error", "unable to download")
+                    rule2 = any(any(kw in err_line.lower() for kw in download_err_kws) for err_line in error_lines)
+                    if rule2:
+                        cover_failed = False
+                    elif last_postprocessor in ("[ThumbnailsConvertor]", "[EmbedThumbnail]"):
+                        cover_failed = True
+                    else:
+                        cover_failed = False
+            else:
+                cover_failed = False
+
             if progress_callback and not _is_cancelled():
-                progress_callback({"percent": 0, "stage": "failed"})
+                progress_callback({
+                    "percent": 0,
+                    "stage": "failed",
+                    "cover_failed": cover_failed,
+                })
 
         return proc.returncode
     except process_tracker.ProcessCancelled:
@@ -717,9 +1007,14 @@ def download(
         _set_last_error(str(e) or f"yt-dlp download failed: {e}")
         _set_last_diagnostics(warning_lines, str(e))
         if progress_callback:
-            progress_callback({"error": str(e), "stage": "failed"})
+            progress_callback({"error": str(e), "stage": "failed", "cover_failed": False})
         return -1
     finally:
+        try:
+            if os.path.exists(path_file):
+                os.remove(path_file)
+        except Exception:
+            pass
         if proc is not None:
             if proc.poll() is None:
                 process_tracker.kill_process_tree(proc)

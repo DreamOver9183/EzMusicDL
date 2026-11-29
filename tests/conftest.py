@@ -23,6 +23,7 @@ class OfflineViolation(RuntimeError):
 _ORIGINAL_EXTRACT_INFO = ytdlp_wrapper.extract_info
 _ORIGINAL_DOWNLOAD = ytdlp_wrapper.download
 _ORIGINAL_SEARCH_YOUTUBE = ytdlp_wrapper.search_youtube
+_ORIGINAL_EXTRACT_PLAYLIST_ENTRIES = ytdlp_wrapper.extract_playlist_entries
 
 
 @pytest.fixture
@@ -32,6 +33,7 @@ def original_wrapper_functions() -> types.SimpleNamespace:
         extract_info=_ORIGINAL_EXTRACT_INFO,
         download=_ORIGINAL_DOWNLOAD,
         search_youtube=_ORIGINAL_SEARCH_YOUTUBE,
+        extract_playlist_entries=_ORIGINAL_EXTRACT_PLAYLIST_ENTRIES,
     )
 
 
@@ -114,6 +116,7 @@ def offline_guard(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatc
     monkeypatch.setattr(ytdlp_wrapper, "extract_info", _violation)
     monkeypatch.setattr(ytdlp_wrapper, "download", _violation)
     monkeypatch.setattr(ytdlp_wrapper, "search_youtube", _violation)
+    monkeypatch.setattr(ytdlp_wrapper, "extract_playlist_entries", _violation)
 
     # socket calls
     monkeypatch.setattr(socket.socket, "connect", _violation)
