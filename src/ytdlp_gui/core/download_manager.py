@@ -302,6 +302,92 @@ class DownloadManager:
         self._process_queue()
         return added_ids
 
+    def add_entries(
+        self,
+        entries: List[Dict],
+        audio_format: Optional[str] = None,
+        embed_thumbnail: Optional[bool] = None,
+        output_path: Optional[str] = None,
+    ) -> List[str]:
+        """Add structured track entries non-blockingly without immediate network calls."""
+        resolved_output = output_path or self.settings_manager.get_output_directory()
+
+        if audio_format is None:
+            audio_format = self.settings_manager.get("default_audio_format", DEFAULT_AUDIO_FORMAT)
+        if embed_thumbnail is None:
+            embed_thumbnail = bool(self.settings_manager.get("embed_thumbnail", True))
+
+        fmt_obj = get_audio_format(audio_format)
+        chosen_format_key = fmt_obj.key
+        quality_label = fmt_obj.label
+
+        generated_format_info = {
+            "audio_only": True,
+            "audio_format": fmt_obj.ext,
+            "audio_quality": fmt_obj.stored_quality,
+            "format_id": fmt_obj.format_spec,
+        }
+
+        new_items = []
+        blank_title_ids = []
+        seen_urls = set()
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            raw_url = entry.get("url")
+            if not raw_url:
+                continue
+            url = str(raw_url).strip()
+            if not url or url in seen_urls:
+                continue
+            classified = classify_youtube_input(url)
+            if classified.kind == "playlist_url" and not classified.video_id:
+                # Silently skip pure playlist URLs without raising exception
+                continue
+
+            seen_urls.add(url)
+            title_str = str(entry.get("title") or "").strip()
+            is_blank = not title_str
+            final_title = url if is_blank else title_str
+            uploader = str(entry.get("uploader") or "")
+            thumbnail = str(entry.get("thumbnail") or "")
+            duration_str = str(entry.get("duration_str") or "")
+
+            item = DownloadItem(
+                url=url,
+                title=final_title,
+                uploader=uploader,
+                thumbnail=thumbnail,
+                duration_str=duration_str,
+                format_info=generated_format_info.copy(),
+                output_path=resolved_output,
+                stage="preparing",
+                status=DownloadStatus.PENDING,
+                audio_format=chosen_format_key,
+                audio_quality_label=quality_label,
+                embed_thumbnail=embed_thumbnail,
+            )
+            new_items.append(item)
+            if is_blank:
+                blank_title_ids.append(item.id)
+
+        if not new_items:
+            return []
+
+        with self.queue_lock:
+            self._started = True
+            self.download_queue.extend(new_items)
+            added_ids = [it.id for it in new_items]
+
+        self.save_queue()
+        self._notify_queue_change()
+        for item_id in added_ids:
+            self._notify_listeners("added", item_id)
+        for item_id in blank_title_ids:
+            self.info_fetcher.submit(item_id)
+        self._process_queue()
+        return added_ids
+
     def get_queue(self) -> List[DownloadItem]:
         with self.queue_lock:
             return self.download_queue.copy()

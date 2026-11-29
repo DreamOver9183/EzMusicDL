@@ -184,3 +184,60 @@ def test_ui_smoke_import_isolation():
 
     # Confirm paths did not change at import time
     assert paths_mod.get_app_root() == original_root
+
+
+def test_m8_modules_import_cleanly():
+    """Verify all M8 modules can be imported offline without instantiating windows or altering root."""
+    import tkinter as tk
+
+    root_before = getattr(tk, "_default_root", None)
+
+    import ytdlp_gui.gui.workbench_controller as w_ctrl
+    import ytdlp_gui.gui.queue_view_model as q_vm
+    import ytdlp_gui.gui.thumbnail_loader as t_ldr
+    import ytdlp_gui.utils.shell_actions as s_act
+    import ytdlp_gui.gui.components.queue_card as q_card
+    import ytdlp_gui.gui.components.queue_panel as q_panel
+    import ytdlp_gui.gui.components.batch_dialog as b_dlg
+    import ytdlp_gui.gui.components.parser_workbench_view as p_view
+
+    assert hasattr(w_ctrl, "WorkbenchController")
+    assert hasattr(q_vm, "CardModel")
+    assert hasattr(t_ldr, "ThumbnailLoader")
+    assert hasattr(s_act, "reveal_file")
+    assert hasattr(q_card, "QueueCard")
+    assert hasattr(q_panel, "QueuePanel")
+    assert hasattr(b_dlg, "BatchDialog")
+    assert hasattr(p_view, "ParserWorkbenchView")
+    assert hasattr(p_view, "compute_preview_height")
+
+    root_after = getattr(tk, "_default_root", None)
+    assert root_after is root_before
+
+
+def test_compute_preview_height():
+    """Verify compute_preview_height range clamping, candidate reservation, and responsiveness."""
+    from ytdlp_gui.gui.components.parser_workbench_view import compute_preview_height
+
+    # 1. Clamping bounds [80, 180]
+    assert compute_preview_height(1000, has_candidates=False) == 180
+    assert compute_preview_height(1000, has_candidates=True) == 180
+    assert compute_preview_height(200, has_candidates=False) == 80
+    assert compute_preview_height(200, has_candidates=True) == 80
+    assert compute_preview_height(0, has_candidates=True) == 80
+
+    # 2. When candidates are present, preview height reserves space for at least 3 rows (3 * 42 = 126px)
+    h_without = compute_preview_height(540, has_candidates=False)
+    h_with = compute_preview_height(540, has_candidates=True)
+    assert h_with <= 180
+    assert h_without >= h_with
+    assert h_without == 180
+    assert h_with == 144
+
+    # 3. Intermediate height checks
+    for test_h in [450, 500, 550, 600, 700]:
+        h_cand = compute_preview_height(test_h, has_candidates=True)
+        h_single = compute_preview_height(test_h, has_candidates=False)
+        assert 80 <= h_cand <= 180
+        assert 80 <= h_single <= 180
+        assert h_single >= h_cand

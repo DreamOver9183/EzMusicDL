@@ -16,8 +16,8 @@ from ytdlp_gui.core.download_manager import DownloadManager, DownloadStatus
 from ytdlp_gui.core.settings_manager import SettingsManager
 from ytdlp_gui.core.update_checker import UpdateChecker
 from ytdlp_gui.gui.components.help_dialog import HelpDialog
-from ytdlp_gui.gui.components.music_search_view import MusicSearchView
 from ytdlp_gui.gui.components.my_music_view import MyMusicView
+from ytdlp_gui.gui.components.parser_workbench_view import ParserWorkbenchView
 from ytdlp_gui.gui.components.placeholder_views import (
     QueuePlaceholderView,
     SettingsPlaceholderView,
@@ -26,8 +26,10 @@ from ytdlp_gui.gui.components.sidebar_nav import SidebarNav
 from ytdlp_gui.gui.components.status_bar import StatusBar
 from ytdlp_gui.gui.icons import get_icon
 from ytdlp_gui.gui.theme import COLORS, RADIUS, apply_windows_titlebar, font
+from ytdlp_gui.gui.thumbnail_loader import ThumbnailLoader
 from ytdlp_gui.gui.ui_event_bridge import UiEventBridge
 from ytdlp_gui.gui.window_geometry import compute_window_geometry, get_logical_work_area
+from ytdlp_gui.gui.workbench_controller import WorkbenchController
 from ytdlp_gui.utils.logger import flush_logs, get_logger, init_logging
 from ytdlp_gui.utils.notifications import init_notifications
 from ytdlp_gui.utils.paths import get_resource_path
@@ -48,6 +50,13 @@ class YTDLPGUIApp:
 
         self.download_manager = DownloadManager(self.settings_manager)
         self.update_checker = UpdateChecker(self.settings_manager)
+        self.thumbnail_loader = ThumbnailLoader(
+            proxies_provider=self._get_proxies,
+        )
+        self.workbench_controller = WorkbenchController(
+            download_manager=self.download_manager,
+            settings_manager=self.settings_manager,
+        )
         self._latest_update_info: Optional[dict] = None
         self._update_banner_dismissed = False
         self._last_completed_count = 0
@@ -186,15 +195,15 @@ class YTDLPGUIApp:
         )
         self.library_view.is_legacy_view = True
 
-        self.search_view = MusicSearchView(
+        self.parse_view = ParserWorkbenchView(
             self.content_frame,
-            download_manager=self.download_manager,
+            controller=self.workbench_controller,
+            thumbnail_loader=self.thumbnail_loader,
             settings_manager=self.settings_manager,
-            on_download_completed=self.library_view.refresh_list,
-            on_open_folder=self.library_view.open_downloads_folder,
+            download_manager=self.download_manager,
+            on_open_settings=lambda: self.show_page("settings"),
+            on_show_queue_page=lambda: self.show_page("queue"),
         )
-        self.search_view.is_legacy_view = True
-        self.parse_view = self.search_view
 
         self.queue_placeholder = QueuePlaceholderView(self.content_frame)
 
@@ -230,7 +239,7 @@ class YTDLPGUIApp:
         self.current_page = key
 
         pages: Dict[str, Any] = {
-            "parse": self.search_view,
+            "parse": self.parse_view,
             "queue": self.queue_placeholder,
             "library": self.library_view,
             "settings": self.settings_placeholder,
@@ -265,7 +274,7 @@ class YTDLPGUIApp:
             "nav_settings": self.sidebar.nav_buttons["settings"],
         }
         if page_key == "parse":
-            targets["parse_view"] = self.search_view
+            targets.update(self.parse_view.get_smoke_targets())
         elif page_key == "queue":
             targets["queue_placeholder"] = self.queue_placeholder
         elif page_key == "library":
@@ -274,6 +283,13 @@ class YTDLPGUIApp:
             targets["settings_placeholder"] = self.settings_placeholder
             targets["open_settings_button"] = self.settings_placeholder.open_settings_button
         return targets
+
+    def _get_proxies(self) -> Optional[dict]:
+        if self.settings_manager.get("proxy_enabled", False):
+            url = str(self.settings_manager.get("proxy_url", "") or "").strip()
+            if url:
+                return {"http": url, "https": url}
+        return None
 
     def _update_library_badge(self, count: int) -> None:
         try:
@@ -300,6 +316,9 @@ class YTDLPGUIApp:
             self.sidebar.set_badge("queue", pending_active)
             self.queue_placeholder.update_counts(pending_active, completed, failed)
             self._last_completed_count = completed
+
+            # Update live queue panel in parse workbench
+            self.parse_view.refresh_queue(snapshot)
 
             # Update engine status
             if self.bootstrap_report:
@@ -331,6 +350,9 @@ class YTDLPGUIApp:
             self.sidebar.set_badge("queue", pending_active)
             self.queue_placeholder.update_counts(pending_active, completed, failed)
 
+            # Update live queue panel in parse workbench (at most once per batch)
+            self.parse_view.refresh_queue(snapshot)
+
             # If completed tasks increased, refresh library so resumed songs show up
             if completed > self._last_completed_count:
                 self.library_view.refresh_list()
@@ -348,7 +370,7 @@ class YTDLPGUIApp:
 
     def _on_window_focus(self, event=None) -> None:
         if event and event.widget is self.root:
-            self.search_view.check_clipboard()
+            self.parse_view.check_clipboard()
             self.download_manager.refresh_cookie_status()
             self.status_bar.set_cookie(self.download_manager.get_cookie_status())
 
@@ -417,6 +439,18 @@ class YTDLPGUIApp:
             except Exception:
                 pass
         try:
+            self.workbench_controller.shutdown()
+        except Exception:
+            pass
+        try:
+            self.thumbnail_loader.shutdown()
+        except Exception:
+            pass
+        try:
+            self.parse_view.shutdown()
+        except Exception:
+            pass
+        try:
             self.download_manager.stop_all_downloads()
             self.settings_manager.save_settings()
         except Exception as e:
@@ -479,6 +513,19 @@ class YTDLPGUIApp:
                     self.bridge.stop()
                 except Exception:
                     pass
+
+            try:
+                self.workbench_controller.shutdown()
+            except Exception:
+                pass
+            try:
+                self.thumbnail_loader.shutdown()
+            except Exception:
+                pass
+            try:
+                self.parse_view.shutdown()
+            except Exception:
+                pass
 
             self.download_manager.stop_all_downloads()
             self.settings_manager.save_settings()
