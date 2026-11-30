@@ -1343,7 +1343,6 @@ class DownloadManager:
         extra_args.extend([
             "--add-metadata",
             "--windows-filenames",
-            "--no-check-certificate",
             "--add-header",
             "Accept-Language: zh-TW,zh;q=0.9,en;q=0.8",
             "--add-header",

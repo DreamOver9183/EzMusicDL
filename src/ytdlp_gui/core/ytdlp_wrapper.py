@@ -4,6 +4,7 @@ yt-dlp CLI wrapper - UTF-8 safe subprocess calls for search, metadata, and audio
 with rich structured logging and warning/error preservation.
 """
 
+import functools
 import json
 import logging
 import math
@@ -24,6 +25,13 @@ from ytdlp_gui.utils.redaction import scrub_log_text
 from . import binary_manager, process_tracker
 
 logger = logging.getLogger(__name__)
+
+# Certificates are always verified. yt-dlp trusts its bundled list first; only when that list rejects
+# a certificate (typically HTTPS scanning by antivirus or a company proxy) is the call repeated with
+# the Windows certificate store, which verifies just as strictly.
+_CERT_ERROR_RE = re.compile(r"CERTIFICATE_VERIFY_FAILED|certificate verify failed|SSL certificate problem", re.IGNORECASE)
+_tls_attempt = threading.local()
+_prefer_system_store = False
 
 _last_error = threading.local()
 _last_warnings = threading.local()
@@ -87,6 +95,46 @@ def find_ytdlp() -> str:
     if bin_exe.exists():
         return str(bin_exe)
     return "yt-dlp"
+
+
+def _uses_system_store() -> bool:
+    return getattr(_tls_attempt, "system_store", False) or _prefer_system_store
+
+
+def _tls_args() -> List[str]:
+    """Certificate source for this attempt. Verification itself is never turned off."""
+    return ["--compat-options", "no-certifi"] if _uses_system_store() else []
+
+
+def _is_certificate_error(message: str) -> bool:
+    return bool(_CERT_ERROR_RE.search(message or ""))
+
+
+def _will_retry_with_system_store(message: str) -> bool:
+    return _is_certificate_error(message) and not _uses_system_store()
+
+
+def _retry_with_system_store(func):
+    """Repeat the call once with the Windows certificate store after a certificate failure."""
+
+    @functools.wraps(func)
+    def call(*args, **kwargs):
+        global _prefer_system_store
+        result = func(*args, **kwargs)
+        if not _will_retry_with_system_store(get_last_error()):
+            return result
+        logger.warning("[TLS] 內附憑證驗證失敗，改用 Windows 憑證重試 (%s)", func.__name__)
+        _tls_attempt.system_store = True
+        try:
+            result = func(*args, **kwargs)
+            if not get_last_error():
+                # A different error proves nothing about the certificate store
+                _prefer_system_store = True
+            return result
+        finally:
+            _tls_attempt.system_store = False
+
+    return call
 
 
 def _ffmpeg_args() -> List[str]:
@@ -209,6 +257,7 @@ def _normalize_entry(entry: dict, fallback_url: str = "") -> Optional[dict]:
     }
 
 
+@_retry_with_system_store
 def search_youtube(query: str, max_results: int = 8, timeout: int = 30) -> List[dict]:
     """
     Search YouTube using yt-dlp ytsearch or inspect a pasted URL.
@@ -227,7 +276,7 @@ def search_youtube(query: str, max_results: int = 8, timeout: int = 30) -> List[
     cmd = [
         find_ytdlp(),
         "--dump-single-json",
-        "--no-check-certificate",
+        *_tls_args(),
         "--add-header",
         "Accept-Language: zh-TW,zh;q=0.9,en;q=0.8",
     ]
@@ -360,6 +409,7 @@ def search_youtube(query: str, max_results: int = 8, timeout: int = 30) -> List[
             process_tracker.tracker.release(proc)
 
 
+@_retry_with_system_store
 def extract_info(url: str, extra_args: List[str] = None, timeout: int = 30) -> Optional[dict]:
     """Run yt-dlp --dump-json and return parsed info."""
     cmd = [
@@ -367,7 +417,7 @@ def extract_info(url: str, extra_args: List[str] = None, timeout: int = 30) -> O
         "--dump-json",
         "--no-playlist",
         "--no-progress",
-        "--no-check-certificate",
+        *_tls_args(),
     ]
     cmd.extend(_ffmpeg_args())
     if extra_args:
@@ -489,6 +539,7 @@ def get_playlist_info(url: str, extra_args: List[str] = None) -> dict:
     return {}
 
 
+@_retry_with_system_store
 def extract_playlist_entries(
     url: str,
     max_entries: int = 50,
@@ -511,7 +562,7 @@ def extract_playlist_entries(
         "--dump-single-json",
         "--playlist-end",
         str(max_entries + 1),
-        "--no-check-certificate",
+        *_tls_args(),
         "--add-header",
         "Accept-Language: zh-TW,zh;q=0.9,en;q=0.8",
     ]
@@ -750,6 +801,7 @@ def _parse_progress(line: str) -> Optional[dict]:
     return result
 
 
+@_retry_with_system_store
 def download(
     url: str,
     output_path: str,
@@ -768,7 +820,7 @@ def download(
     cmd = [
         ytdlp_exe,
         "--newline",
-        "--no-check-certificate",
+        *_tls_args(),
         "-o",
         output_path,
         "-f",
@@ -1011,7 +1063,8 @@ def download(
             else:
                 cover_failed = False
 
-            if progress_callback and not _is_cancelled():
+            # The caller must not see a failure that is about to be retried
+            if progress_callback and not _is_cancelled() and not _will_retry_with_system_store(reason):
                 progress_callback({
                     "percent": 0,
                     "stage": "failed",

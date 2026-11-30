@@ -315,10 +315,10 @@ ERROR_RULES: List[_ErrorRule] = [
     _rule(
         code="NET_SSL",
         category="network",
-        pattern=r"Certificate verify failed|SSLError|\bSSL:|\bTLS\b",
+        pattern=r"Certificate verify failed|CERTIFICATE_VERIFY_FAILED|SSL certificate problem|SSLError|\bSSL:|\bTLS\b",
         title="安全連線（SSL/TLS）驗證失敗",
         detail="建立 HTTPS 安全連線時失敗，常見原因為電腦系統日期時間不正確，或公司網路憑證攔截。",
-        suggestion="請檢查 Windows 右下角系統日期與時間是否準確，並確認防毒／公司代理未攔截連線。",
+        suggestion="請檢查 Windows 右下角系統日期與時間是否準確，並檢查防毒或公司代理的 HTTPS 掃描。為了保護帳號，程式不會略過憑證驗證。",
     ),
     _rule(
         code="NET_PROXY",

@@ -259,3 +259,22 @@ def test_rule_d_theme_mode_and_appearance_mode_in_codebase():
         for line_no, desc in matches:
             violations.append(f"{file_path}:{line_no} {desc}")
     assert not violations, f"Theme rule violations found:\n" + "\n".join(violations)
+
+
+def test_certificate_verification_is_not_turned_off_anywhere():
+    """Rule (e): no option or keyword that disables HTTPS verification, in any spelling."""
+    pattern = re.compile(
+        r"no-check-certificate|nocheckcertificate|verify\s*=\s*False|CERT_NONE|_create_unverified_context"
+        r"|tls_verify\W+0|check_hostname\s*=\s*False|disable_warnings",
+        re.IGNORECASE,
+    )
+    for bad in ("--no-check-certificates", "verify=False", "ssl.CERT_NONE", "-tls_verify 0", "'-tls_verify', '0'"):
+        assert pattern.search(bad), bad
+    hits = [
+        (str(p), n)
+        for p in _get_repo_files()
+        if p.suffix == ".py"
+        for n, line in enumerate(p.read_text(encoding="utf-8").splitlines(), 1)
+        if pattern.search(line)
+    ]
+    assert hits == []
