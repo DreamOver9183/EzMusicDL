@@ -27,6 +27,8 @@ from .audio_formats import (
 )
 from .cookie_manager import CookieManager, cookie_opts_to_cli
 from .cookie_status import CookieStatusTracker
+from .duplicate_check import find_duplicates
+from .history_manager import HistoryManager, video_id_of
 from .info_fetcher import InfoFetcher, apply_info
 from .input_classifier import classify_youtube_input
 from .task_files import (
@@ -137,8 +139,6 @@ class DownloadManager:
         )
         self.progress_callbacks: Dict[str, List[Callable]] = {}
         self.queue_file = self._get_queue_file_path()
-
-        from ytdlp_gui.core.history_manager import HistoryManager
 
         self.history_manager = HistoryManager(settings_manager)
         self.info_fetcher = InfoFetcher(self)
@@ -418,6 +418,21 @@ class DownloadManager:
         self._process_queue()
         self._submit_info(blank_title_ids)
         return added_ids
+
+    def find_duplicates(self, urls: List[str], audio_format: Optional[str] = None) -> Dict[int, str]:
+        """
+        Which of these are waiting already or were downloaded before (position -> reason). Reads the
+        history and looks for files, so it must not be called on the main thread. Never raises.
+        """
+        try:
+            wanted = audio_format or self.settings_manager.get("default_audio_format", DEFAULT_AUDIO_FORMAT)
+            key = get_audio_format(wanted).key
+            records = self.history_manager.find_completed(video_id_of(url) for url in urls)
+            return find_duplicates(urls, key, self.get_snapshot(), records, os.path.isfile)
+        except Exception as e:
+            # A failed check must not keep anybody from downloading
+            self.logger.error("檢查重複下載失敗: %s", type(e).__name__)
+            return {}
 
     def get_queue(self) -> List[DownloadItem]:
         with self.queue_lock:
@@ -1661,13 +1676,6 @@ class DownloadManager:
         except Exception as e:
             self.logger.error("清理過期失敗佇列錯誤: %s", e)
 
-    def get_download_history(self, status_filter: Optional[str] = None, limit: Optional[int] = None):
-        try:
-            return self.history_manager.get_download_history(status_filter, limit)
-        except Exception as e:
-            self.logger.error("讀取歷史紀錄失敗: %s", e)
-            return []
-
     def clear_completed_downloads_simple(self):
         try:
             return self._remove_items(
@@ -1679,9 +1687,3 @@ class DownloadManager:
             )
         except Exception:
             return 0
-
-    def clear_history(self, status_filter: Optional[str] = None) -> bool:
-        try:
-            return self.history_manager.clear_history(status_filter)
-        except Exception:
-            return False

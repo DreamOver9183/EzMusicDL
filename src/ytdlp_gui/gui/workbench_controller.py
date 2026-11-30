@@ -6,12 +6,13 @@ polling queue synchronization, selection state, and batch imports.
 Does not import tkinter or customtkinter.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import logging
 import queue
 import threading
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
+from ytdlp_gui.core.duplicate_check import describe_duplicates
 from ytdlp_gui.core.input_classifier import (
     classify_youtube_input,
     filter_batch_input,
@@ -30,6 +31,37 @@ class BatchImportSummary:
     playlist_only: int = 0
     no_video: int = 0
     over_limit: int = 0
+
+
+@dataclass(frozen=True)
+class AddRequest:
+    """Songs on their way into the queue. `entries` come from a search, plain `urls` from a batch."""
+
+    audio_format: Optional[str]
+    embed_thumbnail: Optional[bool]
+    entries: Tuple[dict, ...] = ()
+    urls: Tuple[str, ...] = ()
+
+    def all_urls(self) -> List[str]:
+        return list(self.urls) or [str(e.get("url") or "") for e in self.entries]
+
+    def without(self, positions: Any) -> "AddRequest":
+        return replace(
+            self,
+            entries=tuple(e for i, e in enumerate(self.entries) if i not in positions),
+            urls=tuple(u for i, u in enumerate(self.urls) if i not in positions),
+        )
+
+
+@dataclass(frozen=True)
+class DuplicatePrompt:
+    request: AddRequest
+    duplicates: Dict[int, str]
+    text: str
+
+    @property
+    def new_count(self) -> int:
+        return len(self.request.all_urls()) - len(self.duplicates)
 
 
 def describe_batch_summary(summary: BatchImportSummary) -> List[str]:
@@ -136,6 +168,134 @@ class WorkbenchController:
         self.engine_ready: Callable[[], bool] = lambda: True
         self.engine_wait_text: Callable[[], str] = lambda: ""
         self._waiting: Optional[Callable[[], None]] = None
+        # Adding looks for duplicates first, in the background. Independent of the search in progress.
+        self._checked: "queue.Queue[Tuple[AddRequest, Dict[int, str]]]" = queue.Queue()
+        self._prompts: List[DuplicatePrompt] = []
+        self._add_message: Optional[Tuple[str, bool]] = None
+        self._checking = 0
+
+    # -- adding to the queue ----------------------------------------------------------------------
+
+    def request_entries(
+        self, entries: List[dict], audio_format: Optional[str] = None, embed_thumbnail: Optional[bool] = None
+    ) -> int:
+        """Add songs after a duplicate check. Returns how many are being checked."""
+        return self._request(AddRequest(audio_format, embed_thumbnail, entries=self._unique_entries(entries)))
+
+    def request_selected(
+        self, audio_format: Optional[str] = None, embed_thumbnail: Optional[bool] = None
+    ) -> int:
+        """Add the selected (or previewed) songs after a duplicate check."""
+        count = self.request_entries(self._chosen_entries(), audio_format, embed_thumbnail)
+        if count:
+            self.clear_selection()
+        return count
+
+    def request_batch(
+        self, text: str, audio_format: Optional[str] = None, embed_thumbnail: Optional[bool] = None
+    ) -> BatchImportSummary:
+        """Filter pasted lines and add what is left after a duplicate check."""
+        filtered = filter_batch_input(text, limit=50)
+        count = self._request(AddRequest(audio_format, embed_thumbnail, urls=tuple(filtered.urls)))
+        return self._batch_summary(filtered, count)
+
+    def _request(self, request: AddRequest) -> int:
+        urls = request.all_urls()
+        if not urls or self._shutdown:
+            return 0
+        self._checking += 1
+
+        def work() -> None:
+            try:
+                duplicates = self.download_manager.find_duplicates(urls, request.audio_format)
+            except Exception:
+                duplicates = {}
+            self._checked.put((request, duplicates))
+
+        self._run_in_thread(work)
+        return len(urls)
+
+    @property
+    def duplicate_prompt(self) -> Optional[DuplicatePrompt]:
+        return self._prompts[0] if self._prompts else None
+
+    def resolve_duplicates(self, choice: str) -> None:
+        """Answer the prompt: "skip" the duplicates, add "all", or "cancel" the whole request."""
+        if not self._prompts or self._shutdown:
+            return
+        prompt = self._prompts.pop(0)
+        if choice == "all":
+            self._commit(prompt.request)
+        elif choice == "skip":
+            self._commit(prompt.request.without(prompt.duplicates), skipped=len(prompt.duplicates))
+        else:
+            self._add_message = ("已取消加入", False)
+
+    def _commit(self, request: AddRequest, skipped: int = 0) -> None:
+        try:
+            if request.urls:
+                added = self.download_manager.add_batch_downloads(
+                    list(request.urls), audio_format=request.audio_format, embed_thumbnail=request.embed_thumbnail
+                )
+            elif request.entries:
+                added = self.download_manager.add_entries(
+                    list(request.entries), audio_format=request.audio_format, embed_thumbnail=request.embed_thumbnail
+                )
+            else:
+                added = []
+        except Exception as exc:
+            logger.error("加入佇列失敗: %s", type(exc).__name__)
+            self._add_message = ("加入失敗，請稍後再試", True)
+            return
+        text = f"已加入 {len(added)} 首"
+        if skipped:
+            text += f"，略過 {skipped} 首重複"
+        self._add_message = (text, False)
+
+    def pop_add_message(self) -> Optional[Tuple[str, bool]]:
+        message, self._add_message = self._add_message, None
+        return message
+
+    def _poll_checked(self) -> bool:
+        changed = False
+        while not self._checked.empty():
+            request, duplicates = self._checked.get_nowait()
+            self._checking -= 1
+            changed = True
+            if duplicates:
+                text = describe_duplicates(len(request.all_urls()), duplicates)
+                self._prompts.append(DuplicatePrompt(request, duplicates, text))
+            else:
+                self._commit(request)
+        return changed
+
+    @staticmethod
+    def _unique_entries(entries: List[dict]) -> Tuple[dict, ...]:
+        unique: Dict[str, dict] = {}
+        for entry in entries:
+            url = entry.get("url")
+            if url and url not in unique:
+                unique[url] = entry
+        return tuple(unique.values())
+
+    def _chosen_entries(self) -> List[dict]:
+        if self._selected:
+            return [self._candidates[i] for i in sorted(self._selected) if 0 <= i < len(self._candidates)]
+        if 0 <= self._preview_index < len(self._candidates):
+            return [self._candidates[self._preview_index]]
+        return []
+
+    @staticmethod
+    def _batch_summary(filtered: Any, count: int) -> BatchImportSummary:
+        return BatchImportSummary(
+            added=count,
+            duplicate=filtered.duplicate_count,
+            not_url=filtered.not_url_count,
+            non_youtube=filtered.non_youtube_count,
+            playlist_only=filtered.playlist_only_count,
+            no_video=filtered.no_video_count,
+            over_limit=filtered.over_limit_count,
+        )
 
     def _run_or_wait(self, worker: Callable[[], None]) -> None:
         if self.engine_ready():
@@ -368,6 +528,9 @@ class WorkbenchController:
             self._blocked_changed = False
             changed = True
 
+        if self._poll_checked():
+            changed = True
+
         if self._waiting is not None:
             if self.engine_ready():
                 worker, self._waiting = self._waiting, None
@@ -447,27 +610,9 @@ class WorkbenchController:
         Add selected (or current preview) tracks to download queue in single call.
         Returns number of newly added tracks.
         """
-        if self._selected:
-            entries = [
-                self._candidates[i]
-                for i in sorted(self._selected)
-                if 0 <= i < len(self._candidates)
-            ]
-        elif 0 <= self._preview_index < len(self._candidates):
-            entries = [self._candidates[self._preview_index]]
-        else:
-            entries = []
-
-        if not entries:
+        unique_entries = list(self._unique_entries(self._chosen_entries()))
+        if not unique_entries:
             return 0
-
-        unique_entries: List[dict] = []
-        seen_urls: Set[str] = set()
-        for e in entries:
-            u = e.get("url")
-            if u and u not in seen_urls:
-                seen_urls.add(u)
-                unique_entries.append(e)
 
         added = self.download_manager.add_entries(
             unique_entries,
@@ -494,20 +639,13 @@ class WorkbenchController:
             )
             added_count = len(added_ids)
 
-        return BatchImportSummary(
-            added=added_count,
-            duplicate=filtered.duplicate_count,
-            not_url=filtered.not_url_count,
-            non_youtube=filtered.non_youtube_count,
-            playlist_only=filtered.playlist_only_count,
-            no_video=filtered.no_video_count,
-            over_limit=filtered.over_limit_count,
-        )
+        return self._batch_summary(filtered, added_count)
 
     def shutdown(self) -> None:
         """Cease parse operations and ignore upcoming background events."""
         self._shutdown = True
         self._waiting = None
+        self._prompts = []
         self._terminate_parse()
         while not self._result_queue.empty():
             try:

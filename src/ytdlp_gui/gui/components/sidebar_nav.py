@@ -1,7 +1,8 @@
 # -*- coding: utf-8 -*-
 """
-Sidebar navigation component - 5 primary destinations:
-parse (網址解析), queue (下載佇列), library (我的音樂), normalize (音量標準化), settings (系統設定).
+Sidebar navigation component - 6 primary destinations:
+parse (網址解析), queue (下載佇列), library (我的音樂), normalize (音量標準化), history (下載紀錄),
+settings (系統設定).
 Fixed 168px width, single-dark Fluent tokens, zero Tk root at import time.
 """
 
@@ -20,6 +21,7 @@ class SidebarNav(ctk.CTkFrame):
         ("queue", "下載佇列", "queue"),
         ("library", "我的音樂", "music"),
         ("normalize", "音量標準化", "volume"),
+        ("history", "下載紀錄", "history"),
     ]
     BOTTOM_ITEM = ("settings", "系統設定", "settings")
 

@@ -12,6 +12,7 @@ from PIL import ImageOps
 
 from ytdlp_gui.core.audio_formats import DEFAULT_AUDIO_FORMAT, get_audio_format
 from ytdlp_gui.gui.components.batch_dialog import BatchDialog
+from ytdlp_gui.gui.components.queue_card import fit_text, scaled_measure
 from ytdlp_gui.gui.components.queue_panel import QueuePanel
 from ytdlp_gui.gui.icons import get_icon, get_placeholder_thumb
 from ytdlp_gui.gui.theme import COLORS, font, mono_font
@@ -81,7 +82,7 @@ class ParserWorkbenchView(ctk.CTkFrame):
         self._last_preview_pil: Any = None
 
         self.grid_columnconfigure(0, weight=1)
-        self.grid_rowconfigure(2, weight=1)
+        self.grid_rowconfigure(3, weight=1)
 
         # -------------------------------------------------------------------
         # 1. Top Parse Bar (Card style, ~68px high)
@@ -211,10 +212,37 @@ class ParserWorkbenchView(ctk.CTkFrame):
         self.clip_dismiss_btn.pack(side="left")
 
         # -------------------------------------------------------------------
+        # Duplicate prompt (hidden initially)
+        # -------------------------------------------------------------------
+        self._duplicate_text = ""
+        self._dup_font = font(13)
+        self.duplicate_banner = ctk.CTkFrame(
+            self,
+            fg_color=COLORS["bg_elevated"],
+            border_width=1,
+            border_color=COLORS["border_hairline"],
+            corner_radius=8,
+        )
+        self.duplicate_banner.grid_columnconfigure(1, weight=1)
+        ctk.CTkLabel(
+            self.duplicate_banner, text="", image=get_icon("info", size=16, variant="amber")
+        ).grid(row=0, column=0, padx=(12, 8), pady=6)
+        self.dup_label = ctk.CTkLabel(
+            self.duplicate_banner, text="", font=self._dup_font, text_color=COLORS["text_primary"], anchor="w", width=10
+        )
+        self.dup_label.grid(row=0, column=1, sticky="ew", pady=6)
+        self.dup_label.bind("<Configure>", lambda event: self._fit_duplicate_text(), add="+")
+        dup_buttons = ctk.CTkFrame(self.duplicate_banner, fg_color="transparent")
+        dup_buttons.grid(row=0, column=2, padx=10, pady=4, sticky="e")
+        self.dup_skip_btn = self._banner_button(dup_buttons, "略過重複", 92, "skip", primary=True)
+        self.dup_all_btn = self._banner_button(dup_buttons, "全部加入", 92, "all")
+        self.dup_cancel_btn = self._banner_button(dup_buttons, "取消", 64, "cancel")
+
+        # -------------------------------------------------------------------
         # 3. Two Columns Container (38% Left, 62% Right)
         # -------------------------------------------------------------------
         self.columns_frame = ctk.CTkFrame(self, fg_color="transparent")
-        self.columns_frame.grid(row=2, column=0, sticky="nsew")
+        self.columns_frame.grid(row=3, column=0, sticky="nsew")
         self.columns_frame.grid_columnconfigure(0, weight=38, minsize=300)
         self.columns_frame.grid_columnconfigure(1, weight=62, minsize=460)
         self.columns_frame.grid_rowconfigure(0, weight=1)
@@ -310,6 +338,24 @@ class ParserWorkbenchView(ctk.CTkFrame):
             wraplength=280,
             justify="center",
         )
+
+    def _banner_button(self, parent: Any, text: str, width: int, choice: str, primary: bool = False) -> ctk.CTkButton:
+        button = ctk.CTkButton(
+            parent,
+            text=text,
+            height=38,
+            width=width,
+            font=font(13, bold=primary),
+            fg_color=COLORS["brand_fill"] if primary else COLORS["bg_input"],
+            hover_color=COLORS["brand_hover"] if primary else COLORS["bg_control_hover"],
+            border_width=0 if primary else 1,
+            border_color=COLORS["border_input"],
+            text_color=COLORS["accent_text"] if primary else COLORS["text_secondary"],
+            corner_radius=8,
+            command=lambda: self._on_duplicates(choice),
+        )
+        button.pack(side="left", padx=(8, 0))
+        return button
 
     def _setup_loading_view(self) -> None:
         self.loading_frame = ctk.CTkFrame(self.dynamic_content, fg_color="transparent")
@@ -717,7 +763,7 @@ class ParserWorkbenchView(ctk.CTkFrame):
             controller=self.controller,
             audio_format=fmt_key,
             embed_thumbnail=embed_cov,
-            on_imported=lambda count: self._show_feedback(f"批次已加入 {count} 首歌曲"),
+            on_imported=None,
         )
 
     def _on_submit_selected(self) -> None:
@@ -727,14 +773,13 @@ class ParserWorkbenchView(ctk.CTkFrame):
         embed_cov = bool(self.cover_switch.get())
 
         try:
-            added = self.controller.add_selected(
-                audio_format=fmt_key,
-                embed_thumbnail=embed_cov,
-            )
-            self._show_feedback(f"已加入 {added} 首")
+            # Checked for duplicates in the background; the result arrives in _poll_step
+            self.controller.request_selected(audio_format=fmt_key, embed_thumbnail=embed_cov)
+            self._show_feedback("")
             self._sync_view_state()
         except Exception as exc:
-            self._show_feedback(f"加入失敗: {exc}", is_error=True)
+            logger.error("加入佇列失敗: %s", type(exc).__name__)
+            self._show_feedback("加入失敗，請稍後再試", is_error=True)
 
     def _show_feedback(self, msg: str, is_error: bool = False) -> None:
         col = COLORS["danger_text"] if is_error else COLORS["status_success"]
@@ -993,6 +1038,7 @@ class ParserWorkbenchView(ctk.CTkFrame):
             ctrl_changed = self.controller.poll()
             if ctrl_changed:
                 self._sync_view_state()
+                self._sync_duplicates()
             self.thumbnail_loader.poll()
         except Exception as exc:
             logger.debug("工作台 poll 異常: %s", type(exc).__name__)
@@ -1012,6 +1058,36 @@ class ParserWorkbenchView(ctk.CTkFrame):
             # Not only after the slow interval of a hidden page
             self.after_cancel(self._poll_job)
             self._poll_job = self.after(1, self._poll_step)
+
+    def _sync_duplicates(self) -> None:
+        """Show the oldest unanswered duplicate prompt and the result of the last addition."""
+        message = self.controller.pop_add_message()
+        if message is not None:
+            self._show_feedback(message[0], is_error=message[1])
+        prompt = self.controller.duplicate_prompt
+        if prompt is None:
+            self.duplicate_banner.grid_forget()
+            return
+        self._duplicate_text = prompt.text
+        if prompt.new_count > 0:
+            self.dup_skip_btn.configure(text="略過重複")
+        else:
+            self.dup_skip_btn.configure(text="不加入")
+        # Its own row, so it can be visible together with the clipboard banner
+        self.duplicate_banner.grid(row=2, column=0, sticky="ew", pady=(0, 10))
+        self._fit_duplicate_text()
+
+    def _fit_duplicate_text(self) -> None:
+        width = self.dup_label.winfo_width()
+        if width > 20:
+            available = width - int(8 * self._get_widget_scaling())
+            fitted = fit_text(self._duplicate_text, available, scaled_measure(self.dup_label, self._dup_font))
+            if self.dup_label.cget("text") != fitted:
+                self.dup_label.configure(text=fitted)
+
+    def _on_duplicates(self, choice: str) -> None:
+        self.controller.resolve_duplicates(choice)
+        self._sync_duplicates()
 
     def refresh_queue(self, items: List[Any]) -> None:
         """Forward snapshot items to right queue panel."""

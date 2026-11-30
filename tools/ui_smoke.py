@@ -2978,36 +2978,235 @@ def _wait_normalize_idle(app: Any) -> bool:
     return _wait_normalize(app, lambda: not app.normalize_controller.operation)
 
 
+def check_history_page(app: Any, key: str, downloads: Any) -> Tuple[int, List[Tuple[str, str, str, str]]]:
+    """Table layout, long and empty contents, failure, and that only records are ever removed."""
+    from ytdlp_gui.core.download_manager import DownloadItem, DownloadStatus
+    from ytdlp_gui.gui.components import history_view as hv
+
+    checks = 0
+    failures: List[Tuple[str, str, str, str]] = []
+
+    def check(condition: bool, what: str, why: str) -> None:
+        nonlocal checks
+        checks += 1
+        if not condition:
+            failures.append((key, "history", what, why))
+
+    view, controller, history = app.history_view, app.history_controller, app.download_manager.history_manager
+    files = sorted(p.name for p in downloads.iterdir())
+    asked: List[Tuple[str, str]] = []
+    answer = [False]
+    original_ask, original_again = view.ask_yes_no, view.on_download_again
+    again: List[Any] = []
+    view.ask_yes_no = lambda title, msg: (asked.append((title, msg)), answer[0])[1]
+    view.on_download_again = again.append
+
+    def settle() -> None:
+        end = time.time() + 5
+        _pump_events(app.root, 0.3)
+        while time.time() < end and controller.loading:
+            _pump_events(app.root, 0.1)
+        _pump_events(app.root, 0.3)
+
+    try:
+        history.clear()
+        app.show_page("history")
+        settle()
+        check(view.empty_label.cget("text") == "還沒有下載紀錄", "empty", view.empty_label.cget("text"))
+        check(view.again_button.cget("state") == "disabled", "empty_again", "沒有選取時不可按重新下載")
+        for i in range(230):
+            history.add_download(DownloadItem(
+                id=f"h{i:03d}", url=f"https://www.youtube.com/watch?v=hist{i:07d}",
+                title=("很長的歌名 Very Long Title " * 8) if i % 3 == 0 else f"song {i}",
+                uploader="很長的演出者名稱 " * 6 if i % 4 == 0 else "Band",
+                status=DownloadStatus.FAILED if i % 5 == 0 else DownloadStatus.COMPLETED,
+                audio_format=("mp3_320", "m4a", "opus")[i % 3], output_path=str(downloads),
+            ))
+        view.on_show()
+        settle()
+        check(len(view.table.get_children()) == 200, "page", f"第一頁 {len(view.table.get_children())} 列")
+        check(view.more_button.cget("state") == "normal", "more", "還有更多時無法按顯示更多")
+        failures.extend(check_table(app, key, "history", view, hv.COLUMNS, "History.Treeview", ("normal", "danger")))
+        titles = [str(view.table.set(i, "title")) for i in view.table.get_children()]
+        check(any(t.endswith("…") for t in titles), "long_title", "超長歌名沒有以省略號截斷")
+        for name, widget in view.get_smoke_targets().items():
+            right = widget.winfo_rootx() + widget.winfo_width()
+            check(
+                bool(widget.winfo_ismapped()) and right <= app.root.winfo_rootx() + app.root.winfo_width(),
+                name, "元件沒有完整顯示",
+            )
+        check(view.footer_label._label.winfo_reqwidth() <= view.footer_label.winfo_width() + 2, "footer", "底部文字放不下")
+        view.more_button.invoke()
+        settle()
+        check(len(view.table.get_children()) == 230, "more_rows", f"共 {len(view.table.get_children())} 列")
+        order = [r.id for r in controller.records]
+        check(list(view.table.get_children()) == order, "order", "列的順序和資料不同")
+
+        view.search_entry.insert(0, "song 7")
+        view._apply_search()
+        settle()
+        check(0 < len(view.table.get_children()) < 60, "search", f"搜尋後 {len(view.table.get_children())} 列")
+        view.search_entry.delete(0, "end")
+        view.search_entry.insert(0, "no such song")
+        view._apply_search()
+        settle()
+        check(view.empty_label.cget("text") == "沒有符合的紀錄", "no_match", view.empty_label.cget("text"))
+        view.search_entry.delete(0, "end")
+        view._apply_search()
+        view.filter_buttons["failed"].invoke()
+        settle()
+        check(all(r.status == "failed" for r in controller.records) and controller.total == 46, "filter", f"{controller.total}")
+        view.filter_buttons[""].invoke()
+        settle()
+
+        first = view.table.get_children()[0]
+        view.table.selection_set(first)
+        _pump_events(app.root, 0.2)
+        check(view.again_button.cget("state") == "normal", "select", "選取後重新下載仍停用")
+        view.again_button.invoke()
+        check([r.id for r in again] == [first], "again", f"{again}")
+        view.remove_button.invoke()
+        settle()
+        check(len(asked) == 1 and "不會刪除音樂檔" in asked[0][1], "remove_text", f"{asked}")
+        check(controller.total == 230, "remove_no", "按「否」之後仍移除了紀錄")
+        answer[0] = True
+        view.table.selection_set(first)
+        view.remove_button.invoke()
+        settle()
+        check(controller.total == 229 and first not in view.table.get_children(), "remove_yes", f"{controller.total}")
+        check("已移除" in view.footer_label.cget("text"), "remove_message", view.footer_label.cget("text"))
+        answer[0] = False
+        view.clear_button.invoke()
+        settle()
+        check(controller.total == 229 and "不會刪除音樂檔" in asked[-1][1], "clear_no", f"{controller.total} {asked[-1]}")
+        real_search = history.search
+        history.search = lambda *a, **k: None
+        view.on_show()
+        settle()
+        check("無法讀取" in view.empty_label.cget("text"), "unreadable", view.empty_label.cget("text"))
+        check(len(view.table.get_children()) == 0, "unreadable_rows", "讀取失敗仍顯示舊內容")
+        history.search = real_search
+        view.on_show()
+        settle()
+        answer[0] = True
+        view.clear_button.invoke()
+        settle()
+        check(controller.total == 0 and view.empty_label.winfo_ismapped(), "clear_yes", f"{controller.total}")
+        check(sorted(p.name for p in downloads.iterdir()) == files, "files", "音樂檔被動到了")
+    finally:
+        view.ask_yes_no, view.on_download_again = original_ask, original_again
+        history.clear()
+        view.search_entry.delete(0, "end")
+        controller.text, controller.status = "", ""
+        view.on_show()
+        settle()
+        app.show_page("parse")
+        _pump_events(app.root, 0.2)
+    return checks, failures
+
+
+def check_duplicate_prompt(app: Any, key: str) -> Tuple[int, List[Tuple[str, str, str, str]]]:
+    """The prompt on the parse page: layout, all three answers, together with the clipboard banner."""
+    checks = 0
+    failures: List[Tuple[str, str, str, str]] = []
+
+    def check(condition: bool, what: str, why: str) -> None:
+        nonlocal checks
+        checks += 1
+        if not condition:
+            failures.append((key, "duplicates", what, why))
+
+    view, controller, dm = app.parse_view, app.workbench_controller, app.download_manager
+    real_find = dm.find_duplicates
+    added: List[Any] = []
+    real_add = dm.add_entries
+    dm.add_entries = lambda entries, **k: (added.append([e["url"] for e in entries]), [1] * len(entries))[1]
+    reason = {"n": 1}
+    dm.find_duplicates = lambda urls, f=None: {i: "曾下載過，無法確認檔案是否還在" for i in range(reason["n"])}
+    entries = [{"url": f"https://www.youtube.com/watch?v=dupe{i:07d}", "title": f"t{i}"} for i in range(3)]
+    app.show_page("parse")
+    try:
+        for choice, button, expected in (
+            ("skip", view.dup_skip_btn, 2), ("all", view.dup_all_btn, 3), ("cancel", view.dup_cancel_btn, 0),
+        ):
+            del added[:]
+            view._show_clipboard_banner("https://www.youtube.com/watch?v=clipboard00") if choice == "all" else None
+            controller.request_entries(entries)
+            _pump_events(app.root, 0.6)
+            check(bool(view.duplicate_banner.winfo_ismapped()) and added == [], f"{choice}_shown", f"提示沒有顯示或已加入 {added}")
+            label = view.dup_label
+            check(label.cget("text") != "" and label._label.winfo_reqwidth() <= label.winfo_width() + 2, f"{choice}_text", label.cget("text"))
+            for b in (view.dup_skip_btn, view.dup_all_btn, view.dup_cancel_btn):
+                right = b.winfo_rootx() + b.winfo_width()
+                check(bool(b.winfo_ismapped()) and right <= app.root.winfo_rootx() + app.root.winfo_width(), f"{choice}_button", b.cget("text"))
+                check(b.winfo_reqwidth() <= b.winfo_width() + 2, f"{choice}_button_text", b.cget("text"))
+            bottom = view.submit_button.winfo_rooty() + view.submit_button.winfo_height()
+            check(bottom <= app.root.winfo_rooty() + app.root.winfo_height(), f"{choice}_submit", "主要按鈕被推出視窗")
+            if choice == "all":
+                check(bool(view.clipboard_banner.winfo_ismapped()), "both", "剪貼簿提示不見了")
+                view.clipboard_banner.grid_forget()
+            button.invoke()
+            _pump_events(app.root, 0.3)
+            check(not view.duplicate_banner.winfo_ismapped(), f"{choice}_hidden", "回答後提示還在")
+            check([len(a) for a in added] == ([expected] if expected else []), f"{choice}_added", f"{added}")
+        reason["n"] = 3
+        controller.request_entries(entries)
+        _pump_events(app.root, 0.5)
+        check(view.dup_skip_btn.cget("text") == "不加入", "all_duplicates", view.dup_skip_btn.cget("text"))
+        view.dup_skip_btn.invoke()
+        reason["n"] = 0
+        del added[:]
+        controller.request_entries(entries)
+        _pump_events(app.root, 0.5)
+        check(len(added) == 1 and not view.duplicate_banner.winfo_ismapped(), "none", "沒有重複時應直接加入")
+        check("已加入 3 首" in view.feedback_label.cget("text"), "feedback", view.feedback_label.cget("text"))
+    finally:
+        dm.find_duplicates, dm.add_entries = real_find, real_add
+        view._show_feedback("")
+        _pump_events(app.root, 0.2)
+    return checks, failures
+
+
 def check_normalize_table(app: Any, key: str, expect_analyzed: bool = False) -> List[Tuple[str, str, str, str]]:
+    from ytdlp_gui.gui.components.normalize_view import COLUMNS
+
+    return check_table(
+        app, key, "normalize", app.normalize_view, COLUMNS, "Normalize.Treeview",
+        ("normal", "muted", "success", "warning", "danger"), expect_analyzed,
+    )
+
+
+def check_table(
+    app: Any, key: str, page: str, view: Any, COLUMNS: Any, style_name: str, tags: Tuple[str, ...],
+    expect_analyzed: bool = False,
+) -> List[Tuple[str, str, str, str]]:
     """Every cell must fit its column, the columns must fit the table, colors must be legal pairs."""
     from tkinter import ttk
 
-    from ytdlp_gui.gui.components.normalize_view import COLUMNS
     from ytdlp_gui.gui.theme import COLORS, TEXT_PAIRS
 
     failures = []
-    view = app.normalize_view
     table = view.table
     style = ttk.Style(table)
-    cell_font = style.lookup("Normalize.Treeview", "font")
-    heading_font = style.lookup("Normalize.Treeview.Heading", "font")
+    cell_font = style.lookup(style_name, "font")
+    heading_font = style.lookup(f"{style_name}.Heading", "font")
 
     def measure(text: str, desc: Any) -> int:
         return int(table.tk.call("font", "measure", desc, "-displayof", table._w, text))
 
     total = sum(table.column(c[0], "width") for c in COLUMNS)
     if total > table.winfo_width() + 2:
-        failures.append((key, "normalize", "table", f"欄寬總和 {total} 超過表格寬度 {table.winfo_width()}"))
+        failures.append((key, page, "table", f"欄寬總和 {total} 超過表格寬度 {table.winfo_width()}"))
     for name, title, _, _ in COLUMNS:
         width = table.column(name, "width")
         need = measure(title, heading_font)
         if need + 4 > width:
-            failures.append((key, "normalize", name, f"欄標題放不下: 需求 {need}px > 欄寬 {width}px"))
+            failures.append((key, page, name, f"欄標題放不下: 需求 {need}px > 欄寬 {width}px"))
         for iid in table.get_children():
             text = str(table.set(iid, name))
             need = measure(text, cell_font)
             if need + 8 > width:
-                failures.append((key, "normalize", name, f"儲存格放不下: 需求 {need}px > 欄寬 {width}px ('{text}')"))
+                failures.append((key, page, name, f"儲存格放不下: 需求 {need}px > 欄寬 {width}px ('{text}')"))
 
     scaling = view._scaling()
     for label, desc in (("cell", cell_font), ("heading", heading_font)):
@@ -3015,24 +3214,24 @@ def check_normalize_table(app: Any, key: str, expect_analyzed: bool = False) -> 
         sizes = [int(part) for part in table.tk.splitlist(desc) if str(part).lstrip("-").isdigit()]
         ok, reason = check_font_size_rule(round(abs(sizes[0]) / scaling)) if sizes else (False, f"讀不到字級: {desc}")
         if not ok:
-            failures.append((key, "normalize", f"{label}_font", reason))
-    row_height = int(style.lookup("Normalize.Treeview", "rowheight")) / scaling
+            failures.append((key, page, f"{label}_font", reason))
+    row_height = int(style.lookup(style_name, "rowheight")) / scaling
     if row_height < 37:
-        failures.append((key, "normalize", "row_height", f"列高 {row_height:.1f} 小於 38"))
+        failures.append((key, page, "row_height", f"列高 {row_height:.1f} 小於 38"))
 
     names = {value.lower(): name for name, value in COLORS.items()}
     pairs = [
         (str(table.tag_configure(tag, "foreground")), str(table.tag_configure(tag, "background")), tag)
-        for tag in ("normal", "muted", "success", "warning", "danger")
+        for tag in tags
     ]
-    for style_name in ("Normalize.Treeview", "Normalize.Treeview.Heading"):
+    for name_ in (style_name, f"{style_name}.Heading"):
         pairs.append(
-            (style.lookup(style_name, "foreground"), style.lookup(style_name, "background"), style_name)
+            (style.lookup(name_, "foreground"), style.lookup(name_, "background"), name_)
         )
     for state_fg, state_bg in [
         (
-            style.lookup("Normalize.Treeview", "foreground", ["selected"]),
-            style.lookup("Normalize.Treeview", "background", ["selected"]),
+            style.lookup(style_name, "foreground", ["selected"]),
+            style.lookup(style_name, "background", ["selected"]),
         )
     ]:
         pairs.append((state_fg, state_bg, "selected"))
@@ -3040,15 +3239,15 @@ def check_normalize_table(app: Any, key: str, expect_analyzed: bool = False) -> 
     for fg, bg, where in pairs:
         if (str(fg).lower(), str(bg).lower()) not in legal:
             failures.append(
-                (key, "normalize", where, f"配色不在 TEXT_PAIRS: {names.get(str(fg).lower(), fg)} / {names.get(str(bg).lower(), bg)}")
+                (key, page, where, f"配色不在 TEXT_PAIRS: {names.get(str(fg).lower(), fg)} / {names.get(str(bg).lower(), bg)}")
             )
 
     if expect_analyzed:
         shown = {str(table.set(i, "name")): i for i in table.get_children()}
         if not any(n.endswith("…") for n in shown):
-            failures.append((key, "normalize", "long_name", "超長歌名沒有以省略號截斷"))
+            failures.append((key, page, "long_name", "超長歌名沒有以省略號截斷"))
         if not any(str(table.set(i, "status")).endswith("…") for i in table.get_children()):
-            failures.append((key, "normalize", "long_status", "超長錯誤訊息沒有以省略號截斷"))
+            failures.append((key, page, "long_status", "超長錯誤訊息沒有以省略號截斷"))
     return failures
 
 
@@ -4619,6 +4818,13 @@ def run_smoke_tests(
                 for extra_checks, extra_failures in (check_engine_wiring(app), start_exit_result):
                     total_checks += extra_checks
                     failures.extend(extra_failures)
+
+            for extra_checks, extra_failures in (
+                check_history_page(app, dim_key, fake_downloads),
+                check_duplicate_prompt(app, dim_key),
+            ):
+                total_checks += extra_checks
+                failures.extend(extra_failures)
 
             banner_checks, banner_failures = check_engine_banner(app, dim_key)
             total_checks += banner_checks

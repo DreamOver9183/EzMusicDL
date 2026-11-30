@@ -45,6 +45,8 @@
 - 存檔（佇列、設定）在主執行緒交給 `utils/background_writer.py`，不等磁碟；背景執行緒仍同步寫入；結束前由 `stop_all_downloads`／`finish_saving` 同步寫出最終狀態。快照要在存檔鎖內取得，舊狀態不可覆蓋新狀態。
 - 垃圾回收只在主執行緒執行（`gui/main_thread_gc.py`）。`requests` 經 `utils/lazy.py` 延後匯入。
 - 批次匯入的項目若馬上開始下載，歌名等資訊由下載本身回報（`apply_info`），不另外取資訊；已經有的值不覆蓋。
+- 下載紀錄只經 `core/history_manager.py`；資料表只增加可為空的欄位，舊版程式要能繼續讀寫；查詢一律在背景執行緒。移除與清除只刪紀錄，不碰音樂檔。
+- 介面加入佇列一律走 `WorkbenchController.request_entries`／`request_batch`（先在背景檢查重複）；重複規則在 `core/duplicate_check.py`（純函式）。檢查失敗時照常加入。
 - `bin/` 以外的 yt-dlp（例如 `PATH` 上的）一律不使用。
 - 大量列的表格用 `ttk.Treeview`（不受 CustomTkinter 縮放管理，字型與列高要自己乘縮放）。
 - 通知：背景執行緒只呼叫 `show_success`／`show_error`（只放佇列），顯示由 `NotificationManager.start()` 在主執行緒輪詢。

@@ -128,7 +128,7 @@ class BatchDialog(ctk.CTkToplevel):
                 pass
 
         try:
-            summary: BatchImportSummary = self.controller.import_batch(
+            summary: BatchImportSummary = self.controller.request_batch(
                 text,
                 audio_format=self.audio_format,
                 embed_thumbnail=self.embed_thumbnail,
@@ -148,6 +148,12 @@ class BatchDialog(ctk.CTkToplevel):
             return
 
         lines = describe_batch_summary(summary)
+        if summary.added > 0 and len(lines) == 1:
+            # Everything is on its way; a question about duplicates would be behind this window
+            self.destroy()
+            return
+        if summary.added > 0:
+            lines[0] = f"已送出 {summary.added} 首，結果顯示在「網址解析」頁"
         if not lines:
             lbl = ctk.CTkLabel(
                 self.summary_labels_box,
@@ -159,7 +165,7 @@ class BatchDialog(ctk.CTkToplevel):
             lbl.pack(anchor="w", pady=1)
         else:
             for line in lines:
-                color_key = "status_success" if "成功加入" in line else "text_secondary"
+                color_key = "status_success" if "已送出" in line else "text_secondary"
                 lbl = ctk.CTkLabel(
                     self.summary_labels_box,
                     text=line,

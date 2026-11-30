@@ -14,9 +14,11 @@ from ytdlp_gui import __version__
 from ytdlp_gui.core import binary_manager
 from ytdlp_gui.core.download_manager import DownloadManager, DownloadStatus
 from ytdlp_gui.core.engine_service import CHECKING, DOWNLOADING, MSG_WAIT, EngineService
+from ytdlp_gui.core.history_manager import HistoryRecord
 from ytdlp_gui.core.settings_manager import SettingsManager
 from ytdlp_gui.core.update_checker import UpdateChecker
 from ytdlp_gui.gui.components.engine_banner import EngineBanner
+from ytdlp_gui.gui.components.history_view import HistoryView
 from ytdlp_gui.gui.components.my_music_view import MyMusicView
 from ytdlp_gui.gui.components.normalize_view import NormalizeView
 from ytdlp_gui.gui.components.parser_workbench_view import ParserWorkbenchView
@@ -24,6 +26,7 @@ from ytdlp_gui.gui.components.queue_view import QueueView
 from ytdlp_gui.gui.components.settings_view import SettingsView
 from ytdlp_gui.gui.components.sidebar_nav import SidebarNav
 from ytdlp_gui.gui.components.status_bar import StatusBar
+from ytdlp_gui.gui.history_controller import HistoryController
 from ytdlp_gui.gui.icons import get_icon
 from ytdlp_gui.gui.main_thread_gc import MainThreadGC
 from ytdlp_gui.gui.normalize_controller import NormalizeController
@@ -46,7 +49,7 @@ from ytdlp_gui.utils.paths import get_resource_path
 class YTDLPGUIApp:
     """Main music downloader application shell."""
 
-    PAGE_KEYS: Tuple[str, ...] = ("parse", "queue", "library", "normalize", "settings")
+    PAGE_KEYS: Tuple[str, ...] = ("parse", "queue", "library", "normalize", "history", "settings")
 
     def __init__(
         self,
@@ -261,6 +264,13 @@ class YTDLPGUIApp:
             controller=self.normalize_controller,
         )
 
+        self.history_controller = HistoryController(self.download_manager.history_manager)
+        self.history_view = HistoryView(
+            self.content_frame,
+            controller=self.history_controller,
+            on_download_again=self._download_again,
+        )
+
         self.parse_view = ParserWorkbenchView(
             self.content_frame,
             controller=self.workbench_controller,
@@ -301,6 +311,7 @@ class YTDLPGUIApp:
         self.nav_queue = self.sidebar.nav_buttons["queue"]
         self.nav_library = self.sidebar.nav_buttons["library"]
         self.nav_normalize = self.sidebar.nav_buttons["normalize"]
+        self.nav_history = self.sidebar.nav_buttons["history"]
         self.nav_settings = self.sidebar.nav_buttons["settings"]
         self.cookie_lamp = self.status_bar.cookie_lamp
         self.dismiss_btn = self.update_banner_dismiss_btn
@@ -321,6 +332,7 @@ class YTDLPGUIApp:
             "queue": self.queue_view,
             "library": self.library_view,
             "normalize": self.normalize_view,
+            "history": self.history_view,
             "settings": self.settings_view,
         }
 
@@ -344,6 +356,8 @@ class YTDLPGUIApp:
             self.library_view.refresh_list()
         elif key == "normalize":
             self.normalize_view.on_show()
+        elif key == "history":
+            self.history_view.on_show()
         elif key == "settings":
             self.download_manager.refresh_cookie_status()
             self.status_bar.set_cookie(self.download_manager.get_cookie_status())
@@ -362,6 +376,7 @@ class YTDLPGUIApp:
             "nav_queue": self.sidebar.nav_buttons["queue"],
             "nav_library": self.sidebar.nav_buttons["library"],
             "nav_normalize": self.sidebar.nav_buttons["normalize"],
+            "nav_history": self.sidebar.nav_buttons["history"],
             "nav_settings": self.sidebar.nav_buttons["settings"],
         }
         if page_key == "parse":
@@ -372,6 +387,8 @@ class YTDLPGUIApp:
             targets.update(self.library_view.get_smoke_targets())
         elif page_key == "normalize":
             targets.update(self.normalize_view.get_smoke_targets())
+        elif page_key == "history":
+            targets.update(self.history_view.get_smoke_targets())
         elif page_key == "settings":
             targets.update(self.settings_view.get_smoke_targets())
         return targets
@@ -606,7 +623,17 @@ class YTDLPGUIApp:
         except Exception:
             pass
 
+    def _download_again(self, record: HistoryRecord) -> None:
+        """Goes through the duplicate check like every other addition; the answer is given on the first page."""
+        entry = {"url": record.url, "title": record.title, "uploader": record.uploader}
+        self.workbench_controller.request_entries([entry], audio_format=record.audio_format or None)
+        self.show_page("parse")
+
     def _shutdown_normalize(self) -> None:
+        try:
+            self.history_view.shutdown()
+        except Exception:
+            pass
         try:
             self.normalize_view.shutdown()
         except Exception:
