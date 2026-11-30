@@ -12,8 +12,10 @@ from ytdlp_gui.core import process_tracker, ytdlp_wrapper
 from ytdlp_gui.utils.error_translations import analyze_error
 
 CERT_ERROR = (
-    "ERROR: [youtube] abc: Unable to download API page: [SSL: CERTIFICATE_VERIFY_FAILED] "
-    "certificate verify failed: unable to get local issuer certificate (_ssl.c:1085)"
+    "ERROR: [youtube] abc: Unable to download robots page: [SSL: CERTIFICATE_VERIFY_FAILED] "
+    "certificate verify failed: unable to get local issuer certificate (_ssl.c:1085) (caused by "
+    "CertificateVerifyError(...)); please report this issue on https://github.com/yt-dlp/yt-dlp/issues "
+    "Confirm you are on the latest version using yt-dlp -U"
 )
 
 FAKE = r"""
@@ -127,18 +129,87 @@ def test_cancelled_download_is_not_retried(fake_ytdlp, monkeypatch):
     assert ytdlp_wrapper.download(URL, "o", "bestaudio", cancel_event=event) != 0
     # process_tracker refuses to start anything for a cancelled task
     assert event.is_set() and len(fake_ytdlp["calls"]()) == 1
+    assert ytdlp_wrapper._prefer_system_store is False, "a cancelled retry proves nothing"
 
 
 def test_system_store_of_one_thread_does_not_affect_another():
     seen = []
     ytdlp_wrapper._tls_attempt.system_store = True
     try:
+        assert ytdlp_wrapper._prefer_system_store is False
         thread = threading.Thread(target=lambda: seen.append(ytdlp_wrapper._tls_args()))
         thread.start()
         thread.join(5)
         assert seen == [[]] and ytdlp_wrapper._tls_args()
     finally:
-        ytdlp_wrapper._tls_attempt.system_store = False
+        ytdlp_wrapper._tls_attempt.system_store = None
+
+
+def test_call_that_began_before_another_one_found_the_store_is_still_retried(fake_ytdlp, monkeypatch):
+    fake_ytdlp["mode"] = "system_ok"
+    original = ytdlp_wrapper._extract_primary_error
+
+    def other_thread_succeeds_meanwhile(lines, fallback=""):
+        ytdlp_wrapper._prefer_system_store = True
+        return original(lines, fallback=fallback)
+
+    monkeypatch.setattr(ytdlp_wrapper, "_extract_primary_error", other_thread_succeeds_meanwhile)
+    seen = []
+    code = ytdlp_wrapper.download(URL, "o", "bestaudio", progress_callback=lambda p: seen.append(p["stage"]))
+    assert code == 0 and seen == ["completed"]
+    assert len(fake_ytdlp["calls"]()) == 2
+
+
+def test_concurrent_downloads_are_all_retried(fake_ytdlp):
+    fake_ytdlp["mode"] = "system_ok"
+    codes = []
+    threads = [
+        threading.Thread(target=lambda: codes.append(ytdlp_wrapper.download(URL, "o", "bestaudio"))) for _ in range(4)
+    ]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(30)
+    assert codes == [0, 0, 0, 0]
+
+
+def _manager_with_every_browser(monkeypatch):
+    from ytdlp_gui.core.cookie_manager import CookieManager
+    from ytdlp_gui.core.download_manager import DownloadManager
+    from ytdlp_gui.core.settings_manager import SettingsManager
+
+    monkeypatch.setattr(
+        CookieManager, "get_cookie_options", lambda self, url=None, browser=None: {"cookiesfrombrowser": (browser,)}
+    )
+    return DownloadManager(SettingsManager())
+
+
+def test_untrusted_connection_does_not_read_browser_cookies(fake_ytdlp, monkeypatch):
+    import time
+
+    fake_ytdlp["mode"] = "cert"
+    manager = _manager_with_every_browser(monkeypatch)
+    [item_id] = manager.add_batch_downloads([URL])
+    item = manager.get_download_item(item_id)
+    end = time.monotonic() + 20
+    while time.monotonic() < end and (item_id in manager.active_downloads or len(fake_ytdlp["calls"]()) < 4):
+        time.sleep(0.05)
+    time.sleep(0.5)
+    calls = fake_ytdlp["calls"]()
+    # Information and download, each with both certificate sources
+    assert len(calls) == 4 and not [c for c in calls if "--cookies-from-browser" in c]
+    assert item.error_code == "NET_SSL"
+    manager.stop_all_downloads()
+
+
+def test_download_arguments_do_not_touch_verification(monkeypatch, tmp_path):
+    from ytdlp_gui.core.audio_formats import AUDIO_FORMATS
+    from ytdlp_gui.core.download_manager import DownloadItem
+
+    manager = _manager_with_every_browser(monkeypatch)
+    for key in (*AUDIO_FORMATS, ""):
+        args, _, _ = manager._prepare_ydl_options(DownloadItem(url=URL, audio_format=key, embed_thumbnail=True), tmp_path)
+        assert not [a for a in args if a.startswith(("--no-check", "--compat", "--legacy", "--no-c"))], args
 
 
 @pytest.mark.parametrize("text", [CERT_ERROR, "curl: (60) SSL certificate problem: self-signed certificate"])

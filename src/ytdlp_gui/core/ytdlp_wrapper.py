@@ -98,7 +98,10 @@ def find_ytdlp() -> str:
 
 
 def _uses_system_store() -> bool:
-    return getattr(_tls_attempt, "system_store", False) or _prefer_system_store
+    # Fixed when the call begins. Another thread may set _prefer_system_store at any moment, and that
+    # must not make this call believe that it has already used the Windows store.
+    pinned = getattr(_tls_attempt, "system_store", None)
+    return _prefer_system_store if pinned is None else pinned
 
 
 def _tls_args() -> List[str]:
@@ -106,35 +109,36 @@ def _tls_args() -> List[str]:
     return ["--compat-options", "no-certifi"] if _uses_system_store() else []
 
 
-def _is_certificate_error(message: str) -> bool:
-    return bool(_CERT_ERROR_RE.search(message or ""))
-
-
 def _will_retry_with_system_store(message: str) -> bool:
-    return _is_certificate_error(message) and not _uses_system_store()
+    return bool(_CERT_ERROR_RE.search(message or "")) and not _uses_system_store()
 
 
-def _retry_with_system_store(func):
+def _retry_with_system_store(succeeded: Callable[[Any], bool]):
     """Repeat the call once with the Windows certificate store after a certificate failure."""
 
-    @functools.wraps(func)
-    def call(*args, **kwargs):
-        global _prefer_system_store
-        result = func(*args, **kwargs)
-        if not _will_retry_with_system_store(get_last_error()):
-            return result
-        logger.warning("[TLS] 內附憑證驗證失敗，改用 Windows 憑證重試 (%s)", func.__name__)
-        _tls_attempt.system_store = True
-        try:
-            result = func(*args, **kwargs)
-            if not get_last_error():
-                # A different error proves nothing about the certificate store
-                _prefer_system_store = True
-            return result
-        finally:
-            _tls_attempt.system_store = False
+    def decorate(func):
+        @functools.wraps(func)
+        def call(*args, **kwargs):
+            global _prefer_system_store
+            _tls_attempt.system_store = _prefer_system_store
+            try:
+                result = func(*args, **kwargs)
+                if not _will_retry_with_system_store(get_last_error()):
+                    return result
+                logger.warning("[TLS] 內附憑證驗證失敗，改用 Windows 憑證重試 (%s)", func.__name__)
+                _tls_attempt.system_store = True
+                result = func(*args, **kwargs)
+                # Only a real result proves that this store works here: a cancelled call reports no
+                # error either
+                if succeeded(result):
+                    _prefer_system_store = True
+                return result
+            finally:
+                _tls_attempt.system_store = None
 
-    return call
+        return call
+
+    return decorate
 
 
 def _ffmpeg_args() -> List[str]:
@@ -257,7 +261,7 @@ def _normalize_entry(entry: dict, fallback_url: str = "") -> Optional[dict]:
     }
 
 
-@_retry_with_system_store
+@_retry_with_system_store(bool)
 def search_youtube(query: str, max_results: int = 8, timeout: int = 30) -> List[dict]:
     """
     Search YouTube using yt-dlp ytsearch or inspect a pasted URL.
@@ -409,7 +413,7 @@ def search_youtube(query: str, max_results: int = 8, timeout: int = 30) -> List[
             process_tracker.tracker.release(proc)
 
 
-@_retry_with_system_store
+@_retry_with_system_store(lambda info: info is not None)
 def extract_info(url: str, extra_args: List[str] = None, timeout: int = 30) -> Optional[dict]:
     """Run yt-dlp --dump-json and return parsed info."""
     cmd = [
@@ -539,7 +543,7 @@ def get_playlist_info(url: str, extra_args: List[str] = None) -> dict:
     return {}
 
 
-@_retry_with_system_store
+@_retry_with_system_store(lambda result: not result.error)
 def extract_playlist_entries(
     url: str,
     max_entries: int = 50,
@@ -801,7 +805,7 @@ def _parse_progress(line: str) -> Optional[dict]:
     return result
 
 
-@_retry_with_system_store
+@_retry_with_system_store(lambda code: code == 0)
 def download(
     url: str,
     output_path: str,

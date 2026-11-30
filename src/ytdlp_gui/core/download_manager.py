@@ -37,7 +37,7 @@ from .task_files import (
 
 _RETRY_KEYWORDS = (
     "sign in",
-    "confirm you",
+    "to confirm you",  # not the "Confirm you are on the latest version" hint of every error
     "not a bot",
     "bot",
     "cookie",
@@ -714,6 +714,8 @@ class DownloadManager:
                         diag.code,
                         raw_err,
                     )
+                    if diag.code == "NET_SSL":
+                        break
 
             if info:
                 download_item.title = info.get("title") or "未命名歌曲"
@@ -1101,7 +1103,10 @@ class DownloadManager:
                     last_error = e
                     diag = analyze_error(e)
                     error_msg = str(e).lower()
-                    matched_kw = [kw for kw in _RETRY_KEYWORDS if kw in error_msg]
+                    # Cookies of another browser cannot repair a connection that is not trusted
+                    matched_kw = (
+                        [] if diag.code == "NET_SSL" else [kw for kw in _RETRY_KEYWORDS if kw in error_msg]
+                    )
                     attempt_logs.append(
                         f"{idx}. {strategy} -> {diag.code} ({elapsed_ms}ms): {diag.raw_excerpt}"
                     )

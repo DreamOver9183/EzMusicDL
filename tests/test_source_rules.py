@@ -262,13 +262,13 @@ def test_rule_d_theme_mode_and_appearance_mode_in_codebase():
 
 
 def test_certificate_verification_is_not_turned_off_anywhere():
-    """Rule (e): no option or keyword that disables HTTPS verification, in any spelling."""
+    """Rule (e): no option or keyword that disables HTTPS verification. yt-dlp accepts any unique prefix."""
     pattern = re.compile(
-        r"no-check-certificate|nocheckcertificate|verify\s*=\s*False|CERT_NONE|_create_unverified_context"
+        r"no-check-c|nocheckcert|verify\s*=\s*(False|0)|CERT_NONE|_create_unverified_context"
         r"|tls_verify\W+0|check_hostname\s*=\s*False|disable_warnings",
         re.IGNORECASE,
     )
-    for bad in ("--no-check-certificates", "verify=False", "ssl.CERT_NONE", "-tls_verify 0", "'-tls_verify', '0'"):
+    for bad in ("--no-check-certificates", "--no-check-cert", "verify=0", "verify=False", "ssl.CERT_NONE", "-tls_verify 0", "'-tls_verify', '0'"):
         assert pattern.search(bad), bad
     hits = [
         (str(p), n)

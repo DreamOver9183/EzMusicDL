@@ -95,9 +95,80 @@ def test_selfcheck_never_overwrites_a_file(tmp_path):
 
     target = tmp_path / "report.json"
     target.write_text("keep", encoding="utf-8")
-    with pytest.raises(FileExistsError):
-        run_ui_selfcheck(str(target))
+    assert run_ui_selfcheck(str(target)) == 2
     assert target.read_text(encoding="utf-8") == "keep"
+    assert run_ui_selfcheck(str(tmp_path / "missing" / "report.json")) == 2
+
+
+SELFCHECK = """
+import json, os, sys
+sys.path.insert(0, sys.argv[1])
+from ytdlp_gui import selfcheck
+action = sys.argv[3]
+
+def fake_pages(report):
+    from ytdlp_gui.utils import paths
+    report["root"] = str(paths.get_app_root())
+    report["cwd"] = os.getcwd()
+    report["downloads"] = str(paths.get_default_downloads_dir())
+    if action != "empty":
+        report["pages"]["parse"] = ["hidden widget"] if action == "hidden" else []
+    if action == "callback":
+        report["callback_errors"].append("x")
+    if action == "error":
+        raise ValueError("x")
+    if action in ("socket", "popen", "startfile", "dialog", "clipboard"):
+        try:
+            if action == "socket":
+                import socket; socket.create_connection(("127.0.0.1", 9))
+            elif action == "popen":
+                import subprocess; subprocess.run([sys.executable, "--version"])
+            elif action == "startfile":
+                os.startfile("x")
+            elif action == "dialog":
+                from tkinter import messagebox; messagebox.askyesno("x", "y")
+            else:
+                import tkinter; tkinter.Misc.clipboard_append(None, "x")
+        except RuntimeError:
+            pass
+
+selfcheck._check_pages = fake_pages
+sys.exit(selfcheck.run_ui_selfcheck(sys.argv[2]))
+"""
+
+
+@pytest.mark.parametrize(
+    "action, code",
+    [
+        ("nothing", 0),
+        ("empty", 1),
+        ("hidden", 1),
+        ("callback", 1),
+        ("error", 1),
+        ("socket", 1),
+        ("popen", 1),
+        ("startfile", 1),
+        ("dialog", 1),
+        ("clipboard", 1),
+    ],
+)
+def test_selfcheck_is_isolated_and_fails_on_any_problem(tmp_path, action, code):
+    # In a fresh process: the self-check replaces functions for the rest of the process
+    target = tmp_path / "report.json"
+    result = subprocess.run(
+        [sys.executable, "-c", SELFCHECK, str(REPO / "src"), str(target), action],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        cwd=tmp_path,
+        timeout=60,
+    )
+    assert result.returncode == code, result.stderr
+    report = json.loads(target.read_text(encoding="utf-8"))
+    assert report["ok"] is (code == 0)
+    for key in ("root", "cwd", "downloads"):
+        assert "ezdl_selfcheck_" in report[key] and not Path(report[key]).exists()
 
 
 @pytest.mark.network  # opens a real window; needs an interactive desktop

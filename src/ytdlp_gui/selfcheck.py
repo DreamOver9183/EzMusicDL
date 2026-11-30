@@ -82,6 +82,10 @@ def _check_pages(report: Dict[str, Any]) -> None:
 
     started = time.perf_counter()
     app = YTDLPGUIApp(bootstrap_report=BootstrapReport(ok=True, ytdlp_ok=True, ffmpeg_ok=True, deno_ok=True))
+    # Tk prints these and goes on; here they are failures
+    app.root.report_callback_exception = lambda *exc: report["callback_errors"].append(
+        "".join(traceback.format_exception(*exc))
+    )
     app.root.update()
     report["window_seconds"] = round(time.perf_counter() - started, 2)
     try:
@@ -106,10 +110,15 @@ def run_ui_selfcheck(report_path: str) -> int:
         "sys_path": list(sys.path),
         "pages": {},
         "forbidden": [],
+        "callback_errors": [],
         "error": "",
     }
-    # Never overwrite anything: the report must be a new file
-    with open(target, "x", encoding="utf-8") as out:
+    try:
+        # Never overwrite anything: the report must be a new file
+        out = open(target, "x", encoding="utf-8")
+    except OSError:
+        return 2  # an uncaught error would open a dialog in a packaged build
+    with out:
         old_cwd = os.getcwd()
         with tempfile.TemporaryDirectory(prefix="ezdl_selfcheck_", ignore_cleanup_errors=True) as folder:
             try:
@@ -124,6 +133,8 @@ def run_ui_selfcheck(report_path: str) -> int:
 
                 logging.shutdown()
                 os.chdir(old_cwd)
-        report["ok"] = not report["error"] and not report["forbidden"] and not any(report["pages"].values())
+        report["ok"] = bool(report["pages"]) and not (
+            report["error"] or report["forbidden"] or report["callback_errors"] or any(report["pages"].values())
+        )
         json.dump(report, out, ensure_ascii=False, indent=1)
     return 0 if report["ok"] else 1

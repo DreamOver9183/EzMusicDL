@@ -7,4 +7,5 @@
   - 報告檔以 `x` 模式建立，不覆蓋既有檔案。全部頁面的具名元件都顯示才回傳 0。
 - 驗收：`tests/test_entry_point.py`；另實際打包新舊兩份，在執行檔旁與 `src/` 放會寫記號檔的 `darkdetect`、`requests`。
 
-限制：能寫入程式資料夾的人仍可替換 `_internal/` 或 exe，本項不能取代簽章。
+限制：能寫入程式資料夾的人仍可替換 `_internal/` 或 exe，也可放入同名 DLL（例如 `dwmapi.dll`，`ctypes.windll` 會先找執行檔資料夾；既有問題）。
+本項只處理 Python 模組，不能取代簽章。

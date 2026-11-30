@@ -192,6 +192,8 @@ class InfoFetcher:
                     diag.code,
                     raw_err,
                 )
+                if diag.code == "NET_SSL":
+                    break
 
         if not info:
             if self._is_paused():

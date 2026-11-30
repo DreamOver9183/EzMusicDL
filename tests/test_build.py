@@ -545,8 +545,13 @@ def _workflow_jobs():
 def test_package_and_release_wait_for_the_tests():
     head, jobs = _workflow_jobs()
     assert set(jobs) == {"test", "build", "release"}
-    assert any("pytest tests" in line for line in jobs["test"])
-    assert not any(line.startswith(("if:", "continue-on-error")) for line in jobs["test"])
+    # The exact line: "pytest ...; exit 0" would hide every failure
+    assert "run: python -m pytest tests -q -rs" in jobs["test"]
+    for job in ("test", "build"):
+        assert not any(line.startswith(("continue-on-error", "permissions")) for line in jobs[job])
+    assert not any(line.startswith("if:") for line in jobs["test"])
+    triggers = [line.strip() for line in head.split("\non:\n")[1].split("\npermissions:")[0].splitlines()]
+    assert triggers[:5] == ["push:", "branches:", "- main", "tags:", "- 'v*'"]
     tag_only = "if: startsWith(github.ref, 'refs/tags/v')"
     assert "needs: test" in jobs["build"] and tag_only in jobs["build"]
     assert "needs: build" in jobs["release"] and tag_only in jobs["release"]
