@@ -19,6 +19,7 @@ import sys
 import tempfile
 import threading
 import time
+import traceback
 from typing import Callable, Dict, List, Optional, Tuple
 import zipfile
 
@@ -33,6 +34,62 @@ from ytdlp_gui.utils.paths import get_app_root as _paths_get_app_root, get_logs_
 DEFAULT_GITHUB_REPO = "DreamOver9183/EzMusicDL"
 PRESERVED_NAMES = frozenset({"bin", "data", "logs", "cookies.txt", ".update_backup"})
 _SHA256_RE = re.compile(r"\b([a-fA-F0-9]{64})\b")
+# Greedy up to the last "@" before a path, space or quote, so a password that
+# itself contains "@" is removed entirely.
+_URL_USERINFO_RE = re.compile(r"""://[^/\s'"]+@""")
+
+
+class UpdateVerificationError(RuntimeError):
+    """An update package failed verification. The message is shown to the user."""
+
+
+_OMITTED = "(內容可能含帳號密碼，已省略)"
+_UNREADABLE_RESPONSE = "無法解析更新伺服器的回應，請稍後再試。"
+
+
+def redact_credentials(text: str) -> str:
+    """
+    Replace URL user info (proxy user name and password) with ``***``.
+    A malformed proxy URL (no scheme, or a password with "/", a quote or a space)
+    does not have that shape, so any other "@" drops the whole text.
+    """
+    redacted = _URL_USERINFO_RE.sub("://***@", str(text))
+    if redacted.count("@") != redacted.count("://***@"):
+        return _OMITTED
+    return redacted
+
+
+def _error_for_log(exc: BaseException) -> str:
+    """Exception text that is safe to write to the log."""
+    # URL parsing errors echo the rejected URL, which may be only part of it.
+    # Encoding errors (proxy auth with non latin-1 text) name the failing character.
+    if isinstance(
+        exc,
+        (requests.exceptions.InvalidURL, requests.exceptions.InvalidSchema, UnicodeError),
+    ):
+        return _OMITTED
+    return redact_credentials(exc)
+
+
+def _stack_for_log(exc: BaseException) -> str:
+    """
+    Stack frames without any exception message. ``exc_info`` is not used here:
+    it writes the message and, through the error log format, the repr of the
+    exception, either of which can contain the proxy URL.
+    """
+    return "".join(traceback.format_tb(exc.__traceback__)).rstrip()
+
+
+def _prepare_error_message(exc: BaseException) -> str:
+    """User-facing reason for a failed update download. Never includes raw exception text."""
+    if isinstance(exc, UpdateVerificationError):
+        return f"下載或驗證更新檔失敗：{exc}"
+    # requests exceptions subclass OSError, so they must be checked first
+    if isinstance(exc, requests.RequestException):
+        return "下載更新檔失敗，請確認網路連線後再試一次。"
+    if isinstance(exc, OSError):
+        return "無法寫入更新暫存檔，請確認磁碟空間足夠且沒有被防毒軟體阻擋。"
+    return "下載或驗證更新檔失敗，請查看診斷紀錄。"
 
 
 def _get_powershell_path() -> str:
@@ -307,7 +364,12 @@ class UpdateChecker:
 
         except requests.RequestException as e:
             elapsed_ms = int((time.perf_counter() - started) * 1000)
-            self.logger.warning("[UPDATE] 檢查更新失敗 (elapsed=%dms): %s", elapsed_ms, e)
+            self.logger.warning(
+                "[UPDATE] 檢查更新失敗 (elapsed=%dms): %s: %s",
+                elapsed_ms,
+                type(e).__name__,
+                _error_for_log(e),
+            )
             if cached is not None:
                 return {**cached, "from_cache": True}
             return {
@@ -316,17 +378,25 @@ class UpdateChecker:
                 "repo": self.repo,
                 "current_version": __version__,
                 "release_url": self.releases_page_url,
-                "message": f"無法連線檢查更新：{e}",
+                "message": (
+                    _UNREADABLE_RESPONSE
+                    if isinstance(e, requests.exceptions.JSONDecodeError)
+                    else "無法連線檢查更新，請確認網路連線後再試一次。"
+                ),
             }
         except (KeyError, ValueError, json.JSONDecodeError) as e:
-            self.logger.warning("[UPDATE] 解析更新回應失敗: %s", e)
+            self.logger.warning(
+                "[UPDATE] 解析更新回應失敗: %s: %s",
+                type(e).__name__,
+                _error_for_log(e),
+            )
             return {
                 "available": False,
                 "status": "error",
                 "repo": self.repo,
                 "current_version": __version__,
                 "release_url": self.releases_page_url,
-                "message": f"解析更新資訊失敗：{e}",
+                "message": _UNREADABLE_RESPONSE,
             }
 
     @staticmethod
@@ -358,14 +428,14 @@ class UpdateChecker:
         with zipfile.ZipFile(zip_path, "r") as zf:
             bad_member = zf.testzip()
             if bad_member is not None:
-                raise RuntimeError(f"更新壓縮檔損毀（{bad_member}）")
+                raise UpdateVerificationError(f"更新壓縮檔損毀（{bad_member}）")
 
             for member in zf.infolist():
                 target = (dest_root / member.filename).resolve()
                 try:
                     target.relative_to(dest_root)
                 except ValueError as exc:
-                    raise RuntimeError(f"更新壓縮檔包含不安全路徑：{member.filename}") from exc
+                    raise UpdateVerificationError(f"更新壓縮檔包含不安全路徑：{member.filename}") from exc
 
             zf.extractall(dest_root)
 
@@ -379,7 +449,7 @@ class UpdateChecker:
                 exe_path = folder / exe_name
                 if exe_path.is_file():
                     return folder, exe_name
-        raise RuntimeError(f"解壓縮後的更新檔找不到主程式 ({preferred_exe_name})")
+        raise UpdateVerificationError(f"解壓縮後的更新檔找不到主程式 ({preferred_exe_name})")
 
     def download_update(
         self,
@@ -467,10 +537,10 @@ class UpdateChecker:
                 cs_resp.raise_for_status()
                 expected_hash = self._parse_expected_sha256(cs_resp.text, asset_name)
                 if not expected_hash:
-                    raise RuntimeError("無法解析 SHA-256 校驗檔內容")
+                    raise UpdateVerificationError("無法解析 SHA-256 校驗檔內容")
                 actual_hash = self._compute_sha256(download_path)
                 if actual_hash != expected_hash:
-                    raise RuntimeError(
+                    raise UpdateVerificationError(
                         f"SHA-256 驗證失敗 (expected={expected_hash[:12]}..., actual={actual_hash[:12]}...)"
                     )
                 self.logger.info("[UPDATE] SHA-256 驗證通過 (%s)", actual_hash[:16])
@@ -485,7 +555,7 @@ class UpdateChecker:
 
                 exe_size = (payload_root / exe_name).stat().st_size
                 if exe_size < 500_000:
-                    raise RuntimeError(f"更新檔主程式過小 ({exe_size} bytes)")
+                    raise UpdateVerificationError(f"更新檔主程式過小 ({exe_size} bytes)")
 
                 for preserved in PRESERVED_NAMES:
                     extra_dir = payload_root / preserved
@@ -506,11 +576,11 @@ class UpdateChecker:
             else:
                 emit("正在驗證執行檔...", 0.85)
                 if actual_size < 1_000_000:
-                    raise RuntimeError(f"更新執行檔過小 ({actual_size} bytes)")
+                    raise UpdateVerificationError(f"更新執行檔過小 ({actual_size} bytes)")
                 with open(download_path, "rb") as f:
                     magic = f.read(2)
                 if magic != b"MZ":
-                    raise RuntimeError("下載的檔案不是有效的 Windows 執行檔")
+                    raise UpdateVerificationError("下載的檔案不是有效的 Windows 執行檔")
                 payload_root = staging_dir / "single_payload"
                 payload_root.mkdir(parents=True, exist_ok=True)
                 exe_name = preferred_exe_name
@@ -531,9 +601,14 @@ class UpdateChecker:
                 "version": target_version,
             }
         except Exception as e:
-            self.logger.error("[UPDATE] 準備更新檔失敗: %s", e, exc_info=True)
+            self.logger.error(
+                "[UPDATE] 準備更新檔失敗: %s: %s\n%s",
+                type(e).__name__,
+                _error_for_log(e),
+                _stack_for_log(e),
+            )
             shutil.rmtree(staging_dir, ignore_errors=True)
-            return {"ok": False, "error": f"下載或驗證更新檔失敗：{e}"}
+            return {"ok": False, "error": _prepare_error_message(e)}
 
     @staticmethod
     def build_windows_updater_script(

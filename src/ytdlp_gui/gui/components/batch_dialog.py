@@ -4,6 +4,7 @@ Batch Import Dialog - Modal window for pasting and queueing multiple YouTube URL
 Provides line-by-line validation feedback, format preservation, and dark titlebar styling.
 """
 
+import logging
 from typing import Any, Callable, Optional
 
 import customtkinter as ctk
@@ -13,6 +14,12 @@ from ytdlp_gui.gui.workbench_controller import (
     BatchImportSummary,
     describe_batch_summary,
 )
+
+logger = logging.getLogger(__name__)
+
+IMPORT_FAILED_MESSAGE = "匯入失敗，請稍後再試。\n詳細原因可在「系統設定」頁複製診斷紀錄查看。"
+# Logical pixels: the 460px minimum dialog width minus the 20px side paddings
+SUMMARY_WRAP_WIDTH = 420
 
 
 class BatchDialog(ctk.CTkToplevel):
@@ -126,13 +133,16 @@ class BatchDialog(ctk.CTkToplevel):
                 audio_format=self.audio_format,
                 embed_thumbnail=self.embed_thumbnail,
             )
-        except Exception as exc:
+        except Exception:
+            logger.exception("批次匯入失敗")
             lbl = ctk.CTkLabel(
                 self.summary_labels_box,
-                text=f"匯入失敗: {exc}",
+                text=IMPORT_FAILED_MESSAGE,
                 font=font(13),
                 text_color=COLORS["danger_text"],
                 anchor="w",
+                justify="left",
+                wraplength=SUMMARY_WRAP_WIDTH,
             )
             lbl.pack(anchor="w", pady=1)
             return
