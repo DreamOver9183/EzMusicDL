@@ -29,16 +29,19 @@
 - 介面只有單一深色，不提供淺色模式。`COLORS` 的值是單一色碼字串；文字顏色與底色的組合只能用 `TEXT_PAIRS` 列出的配對，新增配對要同時過對比測試。品牌色與 `status_danger` 不當文字色（錯誤文字用 `danger_text`）。舊色鍵別名只供舊畫面使用。
 - `theme.py` 匯入時不建立任何 Tk 物件；等寬字型用 `mono_font()`。
 - 背景事件到畫面只經過 `gui/ui_event_bridge.py`：任意執行緒只放進佇列，主執行緒定時取出（每秒最多 4 次）。背景執行緒不呼叫任何 Tk 方法。
-- 主視窗四頁用 `show_page(key)` 切換；每頁在 `get_smoke_targets` 列出應顯示的具名元件，主要動作按鈕設 `is_primary_action`。尚未改版的畫面設 `is_legacy_view`。
+- 主視窗五頁用 `show_page(key)` 切換；每頁在 `get_smoke_targets` 列出應顯示的具名元件，主要動作按鈕設 `is_primary_action`。尚未改版的畫面設 `is_legacy_view`。
 - 視窗尺寸一律經 `gui/window_geometry.py` 依工作區夾限。
 - 畫面的判斷邏輯放在不匯入 Tk 的模組（`workbench_controller.py`、`queue_view_model.py`），元件只負責呈現。佇列卡原地更新，不銷毀重建。
 - 畫面只是查看資料時用唯讀取值。`SettingsManager.get_output_directory()` 會建立資料夾、失敗時改寫設定，只在真的要寫入檔案時呼叫。
 - 依像素寬度截斷文字一律用 `queue_card.fit_text` 搭配 `queue_card.scaled_measure`；扣除的固定間距要乘 `_get_widget_scaling()`；`CTkLabel(wraplength=...)` 傳邏輯像素。
 - 「我的音樂」：`library_model.py` 只掃下載資料夾第一層（不遞迴），`library_controller.py` 在背景掃描並丟棄過期結果。
 - 修復引擎等需要暫停時用 `DownloadManager.pause_for_maintenance()`／`resume_after_maintenance()`（可恢復）；`stop_all_downloads()` 只用於結束程式。暫停靠「同一鎖區塊內改回 `pending` 並設取消事件」，不要在 worker 內另加狀態判斷。
+- 「音量標準化」是程式中唯一會改寫使用者既有音樂檔的功能：只在使用者按下並確認後執行，規則見 `docs/rgs/specs/M13-normalize.md`。`core/mp3_gain.py`、`core/opus_gain.py` 是只處理 bytes 的純函式；檔案讀寫與替換只在 `core/volume_normalizer.py`；看不懂的結構一律拒絕。
+- 音量刻度與 MP3Gain 相同（89 dB = -18 LUFS）；FFmpeg 量測一律開 `dualmono`。
+- 大量列的表格用 `ttk.Treeview`（不受 CustomTkinter 縮放管理，字型與列高要自己乘縮放）。
 - 通知：背景執行緒只呼叫 `show_success`／`show_error`（只放佇列），顯示由 `NotificationManager.start()` 在主執行緒輪詢。
 - 設定頁的邏輯在 `gui/settings_controller.py`；確認框、資料夾對話框、開網頁、寫剪貼簿只經過 `SettingsView` 的四個注入點。
-- 縮圖一律經 `gui/thumbnail_loader.py`；網址改變時先換回佔位圖。退出順序：事件橋接 → 解析控制器 → 縮圖載入器 → 畫面 → `stop_all_downloads()`。
+- 縮圖一律經 `gui/thumbnail_loader.py`；網址改變時先換回佔位圖。退出順序：事件橋接 → 解析控制器 → 縮圖載入器 → 畫面 → 音量標準化 → `stop_all_downloads()`。
 - 開啟檔案或資料夾一律經 `utils/shell_actions.py`，不用 `shell=True`。
 - 只在視窗取得焦點時讀剪貼簿；使用者按接受或略過時用提示當下記住的網址，**不可重新讀剪貼簿**；只提示 YouTube 連結。
 - `DownloadItem.progress` 一律是 0–100 的百分比（包含小於 1 的值）。
@@ -144,6 +147,16 @@
 - 競態測試通過卻沒測到目標 → 假函式在**第一次**呼叫就阻塞，而同一函式在流程更早處也會呼叫 → 用事件標記流程已走到目標階段才阻塞，並放回缺陷確認失敗。
 - 同一測試的後半段什麼都沒發生 → 前半段呼叫 `stop_all_downloads()` 關閉了共用的行程追蹤器 → 停止後的情境另開測試函式。
 - 測試可能寫到暫存目錄以外 → 用固定磁碟路徑製造寫入錯誤 → 用假函式丟例外，路徑一律在 `tmp_path`。
+
+### 音量標準化
+
+- 尾端殘留的 2–3 bytes 單獨看無害，調整後卻無法還原、結尾出現雜音（重現） → 新加的 APE 標籤接在後面，和殘片拼成假框 → 尾端有任何 sync 樣式就拒絕（不分 layer，解碼器也會播 Layer I／II），並在回傳前對**完整輸出**重新解析。
+- 截斷的最後一框結尾爆音（實測） → 以為解碼器會丟棄不完整的框，實際會播放，並把後面的標籤當成音訊資料 → 最後一框不完整就拒絕。
+- 過期的分析重複套用增益（實測 +14 dBFS） → 檔案大小與修改時間不足以判斷檔案沒變：本程式保留修改時間，第二次調整也不改變大小 → 套用時用剛讀到的內容重新檢查。
+- 單聲道歌曲調整後大 3 dB → `ebur128` 預設只算一個聲道 → 開 `dualmono`。
+- 既有 APE 標籤被切成兩半 → 總長剛好 131 bytes 的 APE 標籤，header `APETAGEX` 的後半被誤認為 ID3v1 的 `TAG` → 判定 ID3v1 前先排除。
+- 可逆驗證全過，聲音卻是錯的 → 反向套用只能證明位元組可還原，不能證明解碼結果 → 改寫音訊的功能要用真實解碼器比對 PCM 樣本數與數值。
+- 缺陷注入「全部被抓到」其實是基準測試本來就失敗 → 工具只看結束碼 → 注入前先斷言基準通過。
 
 ### 打包與設定
 

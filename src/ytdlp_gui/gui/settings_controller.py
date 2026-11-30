@@ -195,6 +195,9 @@ class SettingsController:
     # -----------------------------------------------------------------------
     # Busy Summary
     # -----------------------------------------------------------------------
+    # Set by the main window: extra sentence for the update confirmation ("" = nothing to add)
+    extra_update_warning: Callable[[], str] = staticmethod(lambda: "")
+
     def busy_summary(self) -> Tuple[int, bool]:
         active_count = 0
         if self.download_manager is not None:
@@ -419,6 +422,9 @@ class SettingsController:
             if active_count > 0
             else ""
         )
+        extra = self.extra_update_warning()
+        if extra:
+            warn_active += f"\n\n{extra}"
         msg = (
             f"即將下載並更新至 v{latest_ver}（目前版本 v{__version__}）。\n\n"
             "更新過程會完整保留您的引擎（bin）、設定與紀錄（data / logs）、"

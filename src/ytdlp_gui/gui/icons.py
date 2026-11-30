@@ -37,6 +37,7 @@ GLYPHS = {
     "clear": "\uE894",
     "open_external": "\uE8A7",
     "filter": "\uE71C",
+    "volume": "\uE767",
 }
 
 _VARIANT_COLORS: Dict[str, str] = {

@@ -351,6 +351,13 @@ def test_update_frozen_confirm_and_apply_flow():
     assert "cookies.txt" in msg_text
     assert "1 首歌曲正在下載中" in msg_text
     assert "中止下載" in msg_text
+    assert "調整音樂的音量" not in msg_text
+    assert len(executor.tasks) == 0
+
+    # 1b. The main window can add a warning (M13: songs are being rewritten)
+    ctrl.extra_update_warning = lambda: "注意：正在調整音樂的音量"
+    ctrl.primary_update_action(confirm_callback=mock_confirm_reject, open_url_callback=lambda u: None)
+    assert "注意：正在調整音樂的音量" in confirm_messages[1]
     assert len(executor.tasks) == 0
 
     # 2. Accept confirmation -> download and apply

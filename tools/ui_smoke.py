@@ -2594,6 +2594,263 @@ class FakeUpdateChecker:
         return self.apply_result
 
 
+def fake_normalize_analyze(path: Path, cancel_event: Any = None) -> Any:
+    """Deterministic analysis: no FFmpeg, no file content needed."""
+    from ytdlp_gui.core import mp3_gain, volume_normalizer
+    from ytdlp_gui.core.gain_errors import GainError
+
+    name = path.name.lower()
+    if "track_3" in name:
+        raise GainError(LONG_STATUS_NOTE)
+    stamp = volume_normalizer.read_stamp(path)
+    if name.endswith(".m4a"):
+        return volume_normalizer.Analysis(
+            path=path, stamp=stamp, volume_db=92.0, peak_db=-1.0, note=volume_normalizer.MSG_M4A
+        )
+    return volume_normalizer.Analysis(
+        path=path,
+        stamp=stamp,
+        volume_db=98.0 if "track_1" in name else 80.0,
+        peak_db=-2.0,
+        unit_db=mp3_gain.STEP_DB,
+        min_units=-100,
+        max_units=100,
+        undo_units=4 if "track_1" in name else 0,
+    )
+
+
+def _wait_normalize(app: Any, condition: Any, timeout: float = 5.0) -> bool:
+    end = time.time() + timeout
+    while time.time() < end:
+        _pump_events(app.root, 0.1)
+        if condition():
+            return True
+    return False
+
+
+def _wait_normalize_idle(app: Any) -> bool:
+    return _wait_normalize(app, lambda: not app.normalize_controller.operation)
+
+
+def check_normalize_table(app: Any, key: str, expect_analyzed: bool = False) -> List[Tuple[str, str, str, str]]:
+    """Every cell must fit its column, the columns must fit the table, colors must be legal pairs."""
+    from tkinter import ttk
+
+    from ytdlp_gui.gui.components.normalize_view import COLUMNS
+    from ytdlp_gui.gui.theme import COLORS, TEXT_PAIRS
+
+    failures = []
+    view = app.normalize_view
+    table = view.table
+    style = ttk.Style(table)
+    cell_font = style.lookup("Normalize.Treeview", "font")
+    heading_font = style.lookup("Normalize.Treeview.Heading", "font")
+
+    def measure(text: str, desc: Any) -> int:
+        return int(table.tk.call("font", "measure", desc, "-displayof", table._w, text))
+
+    total = sum(table.column(c[0], "width") for c in COLUMNS)
+    if total > table.winfo_width() + 2:
+        failures.append((key, "normalize", "table", f"欄寬總和 {total} 超過表格寬度 {table.winfo_width()}"))
+    for name, title, _, _ in COLUMNS:
+        width = table.column(name, "width")
+        need = measure(title, heading_font)
+        if need + 4 > width:
+            failures.append((key, "normalize", name, f"欄標題放不下: 需求 {need}px > 欄寬 {width}px"))
+        for iid in table.get_children():
+            text = str(table.set(iid, name))
+            need = measure(text, cell_font)
+            if need + 8 > width:
+                failures.append((key, "normalize", name, f"儲存格放不下: 需求 {need}px > 欄寬 {width}px ('{text}')"))
+
+    scaling = view._scaling()
+    for label, desc in (("cell", cell_font), ("heading", heading_font)):
+        # The description carries the size in pixels ("font actual" would answer in points)
+        sizes = [int(part) for part in table.tk.splitlist(desc) if str(part).lstrip("-").isdigit()]
+        ok, reason = check_font_size_rule(round(abs(sizes[0]) / scaling)) if sizes else (False, f"讀不到字級: {desc}")
+        if not ok:
+            failures.append((key, "normalize", f"{label}_font", reason))
+    row_height = int(style.lookup("Normalize.Treeview", "rowheight")) / scaling
+    if row_height < 37:
+        failures.append((key, "normalize", "row_height", f"列高 {row_height:.1f} 小於 38"))
+
+    names = {value.lower(): name for name, value in COLORS.items()}
+    pairs = [
+        (str(table.tag_configure(tag, "foreground")), str(table.tag_configure(tag, "background")), tag)
+        for tag in ("normal", "muted", "success", "warning", "danger")
+    ]
+    for style_name in ("Normalize.Treeview", "Normalize.Treeview.Heading"):
+        pairs.append(
+            (style.lookup(style_name, "foreground"), style.lookup(style_name, "background"), style_name)
+        )
+    for state_fg, state_bg in [
+        (
+            style.lookup("Normalize.Treeview", "foreground", ["selected"]),
+            style.lookup("Normalize.Treeview", "background", ["selected"]),
+        )
+    ]:
+        pairs.append((state_fg, state_bg, "selected"))
+    legal = {(COLORS[a].lower(), COLORS[b].lower()) for a, b in TEXT_PAIRS}
+    for fg, bg, where in pairs:
+        if (str(fg).lower(), str(bg).lower()) not in legal:
+            failures.append(
+                (key, "normalize", where, f"配色不在 TEXT_PAIRS: {names.get(str(fg).lower(), fg)} / {names.get(str(bg).lower(), bg)}")
+            )
+
+    if expect_analyzed:
+        shown = {str(table.set(i, "name")): i for i in table.get_children()}
+        if not any(n.endswith("…") for n in shown):
+            failures.append((key, "normalize", "long_name", "超長歌名沒有以省略號截斷"))
+        if not any(str(table.set(i, "status")).endswith("…") for i in table.get_children()):
+            failures.append((key, "normalize", "long_status", "超長錯誤訊息沒有以省略號截斷"))
+    return failures
+
+
+def check_behavior_normalize(app: Any, downloads: Path, tmp_path: Path) -> List[Tuple[str, str, str, str]]:
+    """M13: analyze, confirm, adjust, undo, stop, folder change; all with fake core functions."""
+    from dataclasses import replace
+
+    from ytdlp_gui.core import volume_normalizer
+
+    failures: List[Tuple[str, str, str, str]] = []
+    controller, view = app.normalize_controller, app.normalize_view
+    calls: Dict[str, List[Any]] = {"apply": [], "undo": [], "ask": []}
+    answer = {"value": False}
+
+    def fail(name: str, reason: str) -> None:
+        failures.append(("行為檢查", "normalize", name, reason))
+
+    def fake_apply(analysis: Any, units: int, cancel_event: Any = None) -> Any:
+        calls["apply"].append((analysis.path.name, units))
+        return replace(
+            analysis,
+            volume_db=analysis.volume_db + units * analysis.unit_db,
+            peak_db=analysis.peak_db + units * analysis.unit_db,
+            undo_units=analysis.undo_units - units,
+        )
+
+    def fake_undo(analysis: Any, cancel_event: Any = None) -> Any:
+        calls["undo"].append(analysis.path.name)
+        return replace(
+            analysis, volume_db=analysis.volume_db + analysis.undo_units * analysis.unit_db, undo_units=0
+        )
+
+    def fake_ask(title: str, message: str) -> bool:
+        calls["ask"].append((title, message))
+        return answer["value"]
+
+    for name in ("_apply", "_undo", "_analyze"):
+        assert hasattr(controller, name), f"normalize_controller missing '{name}'"
+    for name in ("ask_yes_no", "ask_directory"):
+        assert hasattr(view, name), f"normalize_view missing '{name}'"
+    controller._apply, controller._undo = fake_apply, fake_undo
+    view.ask_yes_no = fake_ask
+    view.ask_directory = lambda **kw: ""
+
+    app.show_page("normalize")
+    if not _wait_normalize_idle(app) or len(controller.rows) != 4:
+        fail("scan", f"預期 4 首，實際 {len(controller.rows)}")
+        return failures
+
+    # 1. Adjusting without a result yet: "no" in the dialog must not start anything
+    view.apply_button.invoke()
+    _pump_events(app.root, 0.3)
+    if len(calls["ask"]) != 1 or controller.operation or calls["apply"]:
+        fail("confirm_no", f"按「否」之後仍有動作: {calls}, operation={controller.operation}")
+
+    # 2. Analyze through the real button
+    view.analyze_button.invoke()
+    if not _wait_normalize_idle(app):
+        fail("analyze", "分析沒有結束")
+    statuses = {str(view.table.set(i, "format")): str(view.table.set(i, "status")) for i in view.table.get_children()}
+    if statuses.get("M4A") != volume_normalizer.MSG_M4A:
+        fail("analyze_m4a", f"M4A 狀態為 '{statuses.get('M4A')}'")
+    failures.extend(check_normalize_table(app, "行為檢查", expect_analyzed=True))
+
+    # 3. Clipping prevention: 80 dB with a -2 dB peak may only rise by one step
+    view._on_apply()
+    answer["value"] = True
+    if "2 首" not in calls["ask"][-1][1]:
+        fail("confirm_count", f"確認訊息沒有正確首數: {calls['ask'][-1]}")
+    view.apply_button.invoke()
+    if not _wait_normalize_idle(app):
+        fail("apply", "標準化沒有結束")
+    units = dict(calls["apply"])
+    if units.get("test_track_1.mp3") != -6 or units.get(f"{LONG_TRACK_NAME}.mp3") != 1 or len(units) != 2:
+        fail("apply_units", f"調整量不符: {units}")
+    if "已標準化 2 首" not in str(view.footer_label.cget("text")):
+        fail("apply_message", f"完成訊息為 '{view.footer_label.cget('text')}'")
+
+    # 4. Undo restores only adjusted songs
+    view.undo_button.invoke()
+    if not _wait_normalize_idle(app):
+        fail("undo", "還原沒有結束")
+    if sorted(calls["undo"]) != sorted(units):
+        fail("undo_files", f"還原對象不符: {calls['undo']}")
+
+    # 5. Stop: a slow analysis must stop, the window must stay responsive, buttons must come back
+    gate = threading.Event()
+    real_analyze = controller._analyze
+
+    def slow_analyze(path: Any, cancel_event: Any = None) -> Any:
+        while not cancel_event.is_set() and not gate.is_set():
+            time.sleep(0.02)
+        from ytdlp_gui.core.process_tracker import ProcessCancelled
+
+        raise ProcessCancelled("stopped")
+
+    controller._analyze = slow_analyze
+    view.analyze_button.invoke()
+    if not _wait_normalize(app, lambda: any(r.state == "working" for r in controller.rows)):
+        fail("stop_premise", "慢速分析沒有開始")
+    for name in ("choose_button", "analyze_button", "apply_button", "undo_button", "target_up"):
+        if getattr(view, name).cget("state") != "disabled":
+            fail("stop_disabled", f"作業進行中 {name} 沒有停用")
+    if view.stop_button.cget("state") != "normal":
+        fail("stop_enabled", "作業進行中「停止」無法按")
+    view.stop_button.invoke()
+    if not _wait_normalize_idle(app):
+        fail("stop", "按停止後作業沒有結束")
+        gate.set()
+    if any(r.state == "working" for r in controller.rows):
+        fail("stop_rows", "停止後仍有列顯示處理中")
+    if not str(view.footer_label.cget("text")).startswith("已停止"):
+        fail("stop_message", f"停止訊息為 '{view.footer_label.cget('text')}'")
+    controller._analyze = real_analyze
+
+    # 6. Folder change: many songs, then an empty folder, then back to the download folder
+    many = tmp_path / "normalize_many"
+    many.mkdir()
+    for i in range(400):
+        (many / f"song_{i:03d}.mp3").write_bytes(b"X")
+    view.ask_directory = lambda **kw: str(many)
+    view.choose_button.invoke()
+    if not _wait_normalize(app, lambda: len(view.table.get_children()) == 400):
+        fail("many", f"表格列數 {len(view.table.get_children())}，預期 400")
+    failures.extend(check_normalize_table(app, "行為檢查(400 首)"))
+    empty = tmp_path / "normalize_empty"
+    empty.mkdir()
+    view.ask_directory = lambda **kw: str(empty)
+    view.choose_button.invoke()
+    if not _wait_normalize(app, lambda: not view.table.get_children() and bool(view.status_label.winfo_manager())):
+        fail("empty", "空資料夾沒有顯示說明或仍有舊列")
+    if view.apply_button.cget("state") != "disabled":
+        fail("empty_disabled", "空資料夾時「標準化」沒有停用")
+    view.default_button.invoke()
+    if not _wait_normalize(app, lambda: len(view.table.get_children()) == 4):
+        fail("default_folder", "沒有回到下載資料夾")
+    if str(controller.current_folder()) != str(downloads):
+        fail("default_folder", f"目前資料夾為 {controller.current_folder()}")
+
+    # 7. Target buttons
+    before = controller.target_db
+    view.target_up.invoke()
+    if controller.target_db != before + 1 or str(view.target_label.cget("text")) != f"{before + 1:g} dB":
+        fail("target", f"目標音量沒有增加: {controller.target_db}")
+    view.target_down.invoke()
+    return failures
+
+
 def check_behavior_settings_preferences(app: Any) -> List[Tuple[str, str, str, str]]:
     """Behavior 1: Preference changes update settings_manager and parse view reflects new format and cover."""
     failures: List[Tuple[str, str, str, str]] = []
@@ -3926,6 +4183,13 @@ def run_smoke_tests(
         app.settings_view.on_path_changed = lambda p: mock_dialogs["path_changed"].append(p)
         app.settings_view.on_exit_for_update = lambda: mock_dialogs["exit_for_update"].append(True)
 
+        # Normalize page: never reach FFmpeg, real files, or real dialogs
+        for attr_name in ("_analyze", "_apply", "_undo"):
+            assert hasattr(app.normalize_controller, attr_name), f"normalize_controller missing '{attr_name}'"
+        app.normalize_controller._analyze = fake_normalize_analyze
+        app.normalize_controller._apply = _make_forbidden_guard("normalize.apply")
+        app.normalize_controller._undo = _make_forbidden_guard("normalize.undo")
+
         app.workbench_controller._parsers = FakeSmokeParsers()
         app.workbench_controller.submit("smoke candidates query")
         _pump_events(app.root, 0.4)
@@ -3980,6 +4244,14 @@ def run_smoke_tests(
             for page in app.PAGE_KEYS:
                 app.show_page(page)
                 _pump_events(app.root, 0.6)
+
+                if page == "normalize":
+                    total_checks += 1
+                    app.normalize_view.analyze_button.invoke()
+                    if not _wait_normalize_idle(app):
+                        failures.append((dim_key, page, "analyze", "分析沒有結束"))
+                    _pump_events(app.root, 0.3)
+                    failures.extend(check_normalize_table(app, dim_key, expect_analyzed=True))
 
                 if screenshots_dir:
                     try:
@@ -4872,6 +5144,11 @@ def run_smoke_tests(
         total_checks += 1
         m11a_f9 = check_behavior_settings_manual_update_check(app)
         failures.extend(m11a_f9)
+
+        # M13 Volume normalization
+        total_checks += 1
+        m13_f1 = check_behavior_normalize(app, fake_downloads, tmp_path)
+        failures.extend(m13_f1)
 
         # Download worker check: assert 0 workers were started during smoke checks
         total_checks += 1

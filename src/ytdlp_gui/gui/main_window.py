@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """
 Main GUI window - Native Windows 11 Fluent Dark Shell for Music Downloading.
-Refactored for Milestone M7: Sidebar navigation, 4-page workspace, top banner, and bottom status bar.
+Refactored for Milestone M7: Sidebar navigation, 5-page workspace, top banner, and bottom status bar.
 """
 
 import sys
@@ -16,12 +16,14 @@ from ytdlp_gui.core.download_manager import DownloadManager, DownloadStatus
 from ytdlp_gui.core.settings_manager import SettingsManager
 from ytdlp_gui.core.update_checker import UpdateChecker
 from ytdlp_gui.gui.components.my_music_view import MyMusicView
+from ytdlp_gui.gui.components.normalize_view import NormalizeView
 from ytdlp_gui.gui.components.parser_workbench_view import ParserWorkbenchView
 from ytdlp_gui.gui.components.queue_view import QueueView
 from ytdlp_gui.gui.components.settings_view import SettingsView
 from ytdlp_gui.gui.components.sidebar_nav import SidebarNav
 from ytdlp_gui.gui.components.status_bar import StatusBar
 from ytdlp_gui.gui.icons import get_icon
+from ytdlp_gui.gui.normalize_controller import NormalizeController
 from ytdlp_gui.gui.settings_controller import SettingsController
 from ytdlp_gui.gui.theme import COLORS, RADIUS, apply_windows_titlebar, font
 from ytdlp_gui.gui.thumbnail_loader import ThumbnailLoader
@@ -41,7 +43,7 @@ from ytdlp_gui.utils.paths import get_resource_path
 class YTDLPGUIApp:
     """Main music downloader application shell."""
 
-    PAGE_KEYS: Tuple[str, ...] = ("parse", "queue", "library", "settings")
+    PAGE_KEYS: Tuple[str, ...] = ("parse", "queue", "library", "normalize", "settings")
 
     def __init__(self, bootstrap_report: Optional[binary_manager.BootstrapReport] = None):
         init_logging()
@@ -199,11 +201,25 @@ class YTDLPGUIApp:
         )
         self.update_banner_dismiss_btn.pack(side="left")
 
-        # 3. Four page views (only one gridded at a time)
+        # 3. Page views (only one gridded at a time)
         self.library_view = MyMusicView(
             self.content_frame,
             settings_manager=self.settings_manager,
             on_count_changed=self._update_library_badge,
+        )
+
+        self.normalize_controller = NormalizeController(
+            settings_manager=self.settings_manager,
+            default_folder=self.library_view.get_current_folder,
+        )
+        self.settings_controller.extra_update_warning = lambda: (
+            "注意：正在調整音樂的音量，更新時會停止，已調整的歌曲會保留結果。"
+            if self.normalize_controller.is_writing
+            else ""
+        )
+        self.normalize_view = NormalizeView(
+            self.content_frame,
+            controller=self.normalize_controller,
         )
 
         self.parse_view = ParserWorkbenchView(
@@ -245,6 +261,7 @@ class YTDLPGUIApp:
         self.nav_parse = self.sidebar.nav_buttons["parse"]
         self.nav_queue = self.sidebar.nav_buttons["queue"]
         self.nav_library = self.sidebar.nav_buttons["library"]
+        self.nav_normalize = self.sidebar.nav_buttons["normalize"]
         self.nav_settings = self.sidebar.nav_buttons["settings"]
         self.cookie_lamp = self.status_bar.cookie_lamp
         self.dismiss_btn = self.update_banner_dismiss_btn
@@ -254,7 +271,7 @@ class YTDLPGUIApp:
         self.show_page("parse")
 
     def show_page(self, key: str) -> None:
-        """Switch active view to one of the 4 primary destinations."""
+        """Switch active view to one of the primary destinations."""
         if key not in self.PAGE_KEYS:
             return
         self.logger.info("[UI] 切換分頁: %s", key)
@@ -264,6 +281,7 @@ class YTDLPGUIApp:
             "parse": self.parse_view,
             "queue": self.queue_view,
             "library": self.library_view,
+            "normalize": self.normalize_view,
             "settings": self.settings_view,
         }
 
@@ -284,6 +302,8 @@ class YTDLPGUIApp:
             self.parse_view.refresh_queue(snapshot)
         elif key == "library":
             self.library_view.refresh_list()
+        elif key == "normalize":
+            self.normalize_view.on_show()
         elif key == "settings":
             self.download_manager.refresh_cookie_status()
             self.status_bar.set_cookie(self.download_manager.get_cookie_status())
@@ -301,6 +321,7 @@ class YTDLPGUIApp:
             "nav_parse": self.sidebar.nav_buttons["parse"],
             "nav_queue": self.sidebar.nav_buttons["queue"],
             "nav_library": self.sidebar.nav_buttons["library"],
+            "nav_normalize": self.sidebar.nav_buttons["normalize"],
             "nav_settings": self.sidebar.nav_buttons["settings"],
         }
         if page_key == "parse":
@@ -309,6 +330,8 @@ class YTDLPGUIApp:
             targets.update(self.queue_view.get_smoke_targets())
         elif page_key == "library":
             targets.update(self.library_view.get_smoke_targets())
+        elif page_key == "normalize":
+            targets.update(self.normalize_view.get_smoke_targets())
         elif page_key == "settings":
             targets.update(self.settings_view.get_smoke_targets())
         return targets
@@ -492,6 +515,7 @@ class YTDLPGUIApp:
             self.library_view.shutdown()
         except Exception:
             pass
+        self._shutdown_normalize()
         try:
             self.download_manager.stop_all_downloads()
             self.settings_manager.save_settings()
@@ -504,6 +528,16 @@ class YTDLPGUIApp:
         except Exception:
             pass
         sys.exit(0)
+
+    def _shutdown_normalize(self) -> None:
+        try:
+            self.normalize_view.shutdown()
+        except Exception:
+            pass
+        try:
+            self.normalize_controller.shutdown()
+        except Exception:
+            pass
 
     def _on_save_path_changed(self, new_path: str) -> None:
         self.library_view.refresh_list()
@@ -549,6 +583,14 @@ class YTDLPGUIApp:
                 )
                 if not confirm:
                     return
+            if self.normalize_controller.is_writing:
+                confirm = messagebox.askyesno(
+                    "正在調整音量",
+                    "音量標準化還沒完成。\n確定要停止並關閉視窗嗎？已調整的歌曲會保留結果，其餘不受影響。",
+                    parent=self.root,
+                )
+                if not confirm:
+                    return
 
             if hasattr(self, "bridge") and self.bridge:
                 try:
@@ -588,6 +630,7 @@ class YTDLPGUIApp:
                 self.library_view.shutdown()
             except Exception:
                 pass
+            self._shutdown_normalize()
 
             self.download_manager.stop_all_downloads()
             self.settings_manager.save_settings()
