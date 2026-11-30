@@ -1237,6 +1237,10 @@ class DownloadManager:
                             effective_error, download_item.url, show_user=True
                         )
 
+            if marked_failed and download_item.title == download_item.url and final_diag.category != "network":
+                # The download failed before it knew its title. Without a connection asking again is useless.
+                self.info_fetcher.submit(download_item.id)
+
             if success or marked_failed:
                 try:
                     self.history_manager.add_download(download_item)

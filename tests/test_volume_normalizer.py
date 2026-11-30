@@ -233,10 +233,10 @@ def test_write_failure_keeps_the_original_and_removes_the_temporary_file(song, m
         seen.append(_siblings(path))
         raise error
 
-    monkeypatch.setattr(vn.os, name, broken)
-    with pytest.raises(GainError, match=message):
-        vn.apply_gain(analysis, -4)
-    monkeypatch.undo()
+    with monkeypatch.context() as m:
+        m.setattr(vn.os, name, broken)
+        with pytest.raises(GainError, match=message):
+            vn.apply_gain(analysis, -4)
     assert len(seen) == 1 and len(seen[0]) == 2  # the temporary file did exist at that point
     assert path.read_bytes() == data
     assert _siblings(path) == [path.name]
@@ -360,10 +360,10 @@ def test_symbolic_link_is_refused(monkeypatch):
         seen.append(follow_symlinks)
         return Link
 
-    monkeypatch.setattr(vn.os, "stat", fake_stat)
-    with pytest.raises(GainError, match=vn.MSG_READ):
-        vn.read_stamp(Path("link.mp3"))
-    monkeypatch.undo()
+    with monkeypatch.context() as m:
+        m.setattr(vn.os, "stat", fake_stat)
+        with pytest.raises(GainError, match=vn.MSG_READ):
+            vn.read_stamp(Path("link.mp3"))
     assert seen == [False]
 
 

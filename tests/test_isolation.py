@@ -68,3 +68,32 @@ def test_offline_guard_blocks_socket_connections(offline_violation):
             s.connect_ex(("127.0.0.1", 80))
     finally:
         s.close()
+
+
+def test_thread_left_behind_by_a_test_cannot_start_anything():
+    """After the fixtures of a test are gone, its threads use the tracker of the module."""
+    import sys
+
+    import conftest
+    import pytest as _pytest
+    from ytdlp_gui.core import process_tracker
+
+    left_over = conftest._process_tracker_module
+    assert left_over is process_tracker
+    original = conftest.MODULE_TRACKER
+    assert original is not process_tracker.tracker and original.shutting_down
+    with _pytest.raises(process_tracker.ProcessCancelled):
+        original.spawn([sys.executable, "--version"], group="download")
+
+
+def test_no_test_undoes_its_own_isolation():
+    """monkeypatch.undo() also removes the isolation of the fixtures. Use monkeypatch.context()."""
+    from pathlib import Path
+
+    allowed = {"test_isolation.py"}
+    offenders = [
+        p.name
+        for p in sorted(Path(__file__).parent.glob("test_*.py"))
+        if p.name not in allowed and "monkeypatch." + "undo()" in p.read_text(encoding="utf-8")
+    ]
+    assert offenders == []

@@ -8,7 +8,7 @@ import os
 import platform
 import subprocess
 import threading
-from typing import Callable, Dict, List, Optional, Set
+from typing import Any, Callable, Dict, List, Optional, Set
 
 logger = logging.getLogger(__name__)
 
@@ -110,6 +110,11 @@ class ProcessTracker:
                 "cancel_event": cancel_event,
             }
             return proc
+
+    def synchronized(self, action: Callable[[], Any]) -> Any:
+        """Run a short action while no process is being started and no engine is being replaced."""
+        with self._lock:
+            return action()
 
     def run_when_idle(self, action: Callable[[], object]) -> bool:
         """

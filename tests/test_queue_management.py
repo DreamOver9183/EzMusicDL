@@ -241,6 +241,7 @@ def test_batch_downloads_non_blocking_and_filtering(monkeypatch: pytest.MonkeyPa
 def test_batch_downloads_worker_concurrency_limit(monkeypatch: pytest.MonkeyPatch, app_root: Path):
     sm = SettingsManager()
     dm = DownloadManager(sm)
+    dm.engine_gate = lambda: False  # only waiting items are looked up separately (M19)
     monkeypatch.setattr(ytdlp_wrapper, "download", lambda *args, **kwargs: 0)
 
     current_concurrent = [0]

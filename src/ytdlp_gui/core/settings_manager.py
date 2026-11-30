@@ -46,9 +46,11 @@ def _write_json_with_timeout(path: Path, data: Dict[str, Any], timeout: float = 
     thread = threading.Thread(target=_do_write, daemon=True)
     thread.start()
     thread.join(timeout)
-    with commit_lock:
+    # A replacement that hangs holds the lock: do not wait for it longer than a moment
+    if commit_lock.acquire(timeout=0.5):
         abandoned[0] = True
-        return result[0]
+        commit_lock.release()
+    return result[0]
 
 
 class SettingsManager:

@@ -202,12 +202,12 @@ def test_settings_write_that_is_too_late_is_dropped(tmp_path, monkeypatch):
     target = tmp_path / "settings.json"
     go_on = threading.Event()
     real = os.fsync
-    monkeypatch.setattr(sm.os, "fsync", lambda fd: (go_on.wait(5), real(fd))[1])
-    assert sm._write_json_with_timeout(target, {"v": "old"}, timeout=0.1) is False
-    go_on.set()
-    time.sleep(0.3)
-    assert not target.exists(), "the abandoned write was committed"
-    monkeypatch.undo()
+    with monkeypatch.context() as m:
+        m.setattr(sm.os, "fsync", lambda fd: (go_on.wait(5), real(fd))[1])
+        assert sm._write_json_with_timeout(target, {"v": "old"}, timeout=0.1) is False
+        go_on.set()
+        time.sleep(0.3)
+        assert not target.exists(), "the abandoned write was committed"
     assert sm._write_json_with_timeout(target, {"v": "new"}) is True
     time.sleep(0.2)
     assert json.loads(target.read_text(encoding="utf-8")) == {"v": "new"}
@@ -317,9 +317,9 @@ def test_lazy_module_behaves_like_the_module(monkeypatch):
     from ytdlp_gui.utils.lazy import requests as lazy
 
     assert lazy.get is real.get and lazy.exceptions is real.exceptions
-    monkeypatch.setattr(lazy, "get", "patched")
-    assert real.get == "patched"
-    monkeypatch.undo()
+    with monkeypatch.context() as m:
+        m.setattr(lazy, "get", "patched")
+        assert real.get == "patched"
     assert callable(real.get)
     with pytest.raises(AttributeError):
         lazy.does_not_exist

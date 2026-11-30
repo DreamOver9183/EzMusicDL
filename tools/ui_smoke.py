@@ -2739,6 +2739,144 @@ def check_lazy_pages(app: Any, downloads: Any) -> Tuple[int, List[Tuple[str, str
     return checks, failures
 
 
+def check_engine_wiring(app: Any) -> Tuple[int, List[Tuple[str, str, str, str]]]:
+    """What the window connects at the start. Each of these lines was once removed without any check failing."""
+    import gc
+    import threading
+
+    from ytdlp_gui.core import binary_manager
+    from ytdlp_gui.core import engine_service as es
+
+    checks = 0
+    failures: List[Tuple[str, str, str, str]] = []
+
+    def check(condition: bool, what: str) -> None:
+        nonlocal checks
+        checks += 1
+        if not condition:
+            failures.append(("接線", "engine", what, "主視窗沒有正確連接"))
+
+    dm, wb, engine = app.download_manager, app.workbench_controller, app.engine
+    original = engine.snapshot()
+    check(binary_manager.on_engine_failure == engine.report_broken, "on_engine_failure")
+    check(dm._writer is not None and app.settings_manager._writer is not None, "background_saving")
+    check(not gc.isenabled() and app._gc._job is not None, "main_thread_gc")
+    check(app.settings_controller._bootstrap is not None, "repair")
+    events: List[str] = []
+    remove = dm.add_listener(lambda event, i: events.append(event))
+    try:
+        for can_parse, can_download in ((False, False), (True, False), (True, True)):
+            engine._snapshot = es.EngineSnapshot(phase=es.READY, can_parse=can_parse, can_download=can_download, report=original.report)
+            check(dm.engine_gate() is can_download, f"engine_gate {can_download}")
+            check(dm.parse_gate() is can_parse, f"parse_gate {can_parse}")
+            check(wb.engine_ready() is can_parse, f"engine_ready {can_parse}")
+        engine._update(message="x")
+        check("engine" in events, "on_engine_changed")
+        engine._snapshot = es.EngineSnapshot(error="E")
+        check(wb.engine_wait_text() == "E", "engine_wait_text")
+
+        # The real thing: an unfinished service, started by the window, must work on another thread
+        threads: List[Any] = []
+        engine._main = lambda: (threads.append(threading.current_thread()), setattr(engine, "_running", False))
+        engine.start()
+        end = time.time() + 5
+        while time.time() < end and not threads:
+            _pump_events(app.root, 0.05)
+        check(len(threads) == 1 and threads[0] is not threading.main_thread(), "main_thread_is_free")
+    finally:
+        remove()
+        engine.__dict__.pop("_main", None)
+        engine._snapshot = original
+        app._sync_engine()
+    return checks, failures
+
+
+def check_start_and_exit(fake_root: Any) -> Tuple[int, List[Tuple[str, str, str, str]]]:
+    """In a process of its own: the window starts the check itself, stays usable, and ends everything."""
+    import subprocess as sp
+
+    code = START_AND_EXIT.replace("@SRC@", str((Path(__file__).resolve().parents[1] / "src")).replace("\\", "/"))
+    folder = fake_root / "start_exit"
+    folder.mkdir()
+    result = sp.run(
+        [sys.executable, "-X", "utf8", "-c", code, str(folder)], stdout=sp.PIPE, stderr=sp.STDOUT, timeout=120
+    )
+    lines = [l for l in result.stdout.decode("utf-8", "replace").splitlines() if l.startswith("CHECK ")]
+    failures = [("啟動與結束", "engine", l.split(" ", 2)[2], "") for l in lines if l.startswith("CHECK FAIL")]
+    if len(lines) != 13 or result.returncode != 0:
+        failures.append(("啟動與結束", "engine", "process", f"rc={result.returncode} {len(lines)} 項\n" + result.stdout.decode("utf-8", "replace")[-1500:]))
+    return 13, failures
+
+
+START_AND_EXIT = r"""
+import gc, os, sys, threading, time
+from pathlib import Path
+sys.path.insert(0, "@SRC@")
+root = Path(sys.argv[1])
+from ytdlp_gui.utils import paths
+paths.set_isolated_root(root)
+os.chdir(root)
+import socket, subprocess, tkinter
+def no(*a, **k): raise OSError("blocked")
+socket.socket.connect = socket.create_connection = socket.getaddrinfo = no
+subprocess.Popen = no
+tkinter.Misc.clipboard_get = lambda self, **k: ""
+from ytdlp_gui.core import binary_manager, process_tracker
+from ytdlp_gui.core.cookie_manager import CookieManager
+from ytdlp_gui.core.update_checker import UpdateChecker
+CookieManager._get_cookie_file_paths = lambda self: []
+UpdateChecker.check = lambda self, force=False: {"available": False}
+gate, seen = threading.Event(), []
+def check_versions(cancel=None):
+    seen.append(threading.current_thread())
+    gate.wait(20)
+    return binary_manager.Versions({"yt-dlp.exe": "1", "ffmpeg.exe": "ffmpeg version 1", "ffprobe.exe": "1", "deno.exe": "deno 1"})
+binary_manager.check_versions = check_versions
+binary_manager.fetch_latest_ytdlp_tag = lambda timeout=6: None
+from ytdlp_gui.gui.main_window import YTDLPGUIApp
+def check(ok, name): print("CHECK", "ok" if ok else "FAIL", name, flush=True)
+def spin(condition, seconds):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end and not condition():
+        app.root.update(); time.sleep(0.005)
+    return condition()
+app = YTDLPGUIApp()
+check(seen == [], "window is built before the engines are checked")
+app.root.update()
+check(spin(lambda: seen, 5), "window starts the check by itself")
+check(seen and seen[0] is not threading.main_thread(), "check runs on another thread")
+searched = []
+class P:
+    def search(self, q): searched.append(q); return [], "x"
+app.workbench_controller._parsers = P()
+app.parse_view.url_entry.insert(0, "song")
+app.parse_view.parse_button.invoke()
+began = time.monotonic(); app.root.update()
+check(time.monotonic() - began < 2, "window reacts while the engines are being checked")
+check(searched == [] and app.workbench_controller.waiting_for_engine, "search waits")
+check("準備中" in app.status_bar.ytdlp_lbl.cget("text"), "status bar says so")
+gate.set()
+check(spin(lambda: searched, 5), "search starts by itself")
+check(spin(lambda: app.engine.snapshot().can_download and "準備中" not in app.status_bar.ytdlp_lbl.cget("text"), 5), "status bar follows")
+app.settings_manager._save_lock.acquire()  # the disk is busy: only the save at the end can still do it
+app.settings_manager.set("marker", "last change")
+app.settings_manager.save_settings()
+time.sleep(0.1)
+app.settings_manager._writer.close()
+app.settings_manager._save_lock.release()
+time.sleep(0.5)
+app.settings_manager.settings_file.write_text("{}", encoding="utf-8")
+app.on_closing()
+check(app.engine._stop.is_set() and binary_manager.on_engine_failure is None, "engine service is stopped")
+check(app.settings_manager._writer._closed and app.download_manager._writer._closed, "writers are closed")
+check('"last change"' in app.settings_manager.settings_file.read_text(encoding="utf-8"), "last setting is on disk")
+check(gc.isenabled(), "garbage collection is back")
+check(process_tracker.tracker.shutting_down, "tracker is shut down")
+import logging; logging.shutdown()
+os.chdir("/")
+"""
+
+
 def check_engine_banner(app: Any, key: str) -> Tuple[int, List[Tuple[str, str, str, str]]]:
     """Every engine state on the parse page: banner inside the window, text fits, page still usable."""
     from ytdlp_gui.core import engine_service as es
@@ -4001,6 +4139,9 @@ def run_smoke_tests(
         fake_downloads.mkdir(parents=True, exist_ok=True)
         fake_data.mkdir(parents=True, exist_ok=True)
 
+        # Before subprocesses are forbidden below
+        start_exit_result = check_start_and_exit(tmp_path)
+
         # 2. Isolate paths module
         fake_paths_file = fake_root / "src" / "ytdlp_gui" / "utils" / "paths.py"
         fake_paths_file.parent.mkdir(parents=True, exist_ok=True)
@@ -4416,6 +4557,10 @@ def run_smoke_tests(
         }
         app.settings_controller._engine_status = lambda: fake_engine_status_dict
 
+        assert app.settings_controller._bootstrap == app.engine.repair, "the repair button must use the service"
+        assert app.settings_controller._engine_status == app.engine.status_dict or callable(
+            app.settings_controller._engine_status
+        )
         app.settings_controller._bootstrap = (
             lambda progress_callback=None, force_update=True, downloads_dir=None: BootstrapReport(
                 ok=True, error_message=""
@@ -4459,6 +4604,11 @@ def run_smoke_tests(
                 lazy_checks, lazy_failures = check_lazy_pages(app, fake_downloads)
                 total_checks += lazy_checks
                 failures.extend(lazy_failures)
+
+            if (target_w, target_h) == test_dimensions[0]:
+                for extra_checks, extra_failures in (check_engine_wiring(app), start_exit_result):
+                    total_checks += extra_checks
+                    failures.extend(extra_failures)
 
             banner_checks, banner_failures = check_engine_banner(app, dim_key)
             total_checks += banner_checks

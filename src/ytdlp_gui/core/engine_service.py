@@ -35,6 +35,7 @@ UNAVAILABLE = "unavailable"
 
 UPDATE_INTERVAL_S = 12 * 3600
 APPLY_RETRY_S = 5.0
+APPLY_RETRY_MAX_S = 600.0
 STATE_VERSION = 1
 
 MSG_CHECKING = "正在檢查下載引擎..."
@@ -82,6 +83,7 @@ class EngineService:
         self._rerun = False
         self._force_full = False
         self._repaired_once = False
+        self._superseded = False
         self._external = 0
 
     # -- state -----------------------------------------------------------------------------
@@ -163,6 +165,9 @@ class EngineService:
                 return
             self._repaired_once = True
             self._force_full = True
+            # A download in the background must not keep the user waiting for the check
+            self._superseded = True
+            self._cancel.set()
         logger.warning("下載引擎無法執行，重新檢查並修復: %s", reason)
         self._update(phase=CHECKING, can_parse=False, can_download=False, message=MSG_CHECKING, error="")
         self._launch()
@@ -189,16 +194,23 @@ class EngineService:
         with self._lock:
             self._external += 1
             self._cancel.set()
+        finished = False
         try:
             with self._job_lock:
                 report = binary_manager.run_environment_bootstrap(**kwargs)
                 self._remember(report, latest=report.ytdlp_latest)
                 self._publish(report)
+                finished = True
                 return report
         finally:
             with self._lock:
                 self._external -= 1
+                again = not finished and self._external == 0
+                # What the cancelled job or the failed repair left behind is not trusted
+                self._force_full = self._force_full or again
             self._wake.set()
+            if again:
+                self._launch()
 
     # -- background job ----------------------------------------------------------------------
 
@@ -224,15 +236,25 @@ class EngineService:
                 logger.error(
                     "引擎檢查失敗: %s\n%s", type(e).__name__, binary_manager.stack_for_log(e)
                 )
-                snap = self.snapshot()
-                if not snap.can_download:
-                    phase = PARTIAL if snap.can_parse else UNAVAILABLE
-                    self._update(phase=phase, error=ERR_UNEXPECTED, message="", busy=False)
-            self._apply_pending_until_done()
+                self._settle(ERR_UNEXPECTED)
+            try:
+                self._apply_pending_until_done()
+            except Exception as e:
+                # The thread must not end with _running set: "retry" would never work again
+                logger.error("套用引擎更新失敗: %s\n%s", type(e).__name__, binary_manager.stack_for_log(e))
             with self._lock:
                 if not self._rerun or self._stop.is_set():
                     self._running = False
                     return
+
+    def _settle(self, error: str) -> None:
+        """After a job that did not finish: what works goes on working, otherwise say why it does not."""
+        snap = self.snapshot()
+        if snap.can_download:
+            self._update(message="", busy=False)
+        else:
+            phase = PARTIAL if snap.can_parse else UNAVAILABLE
+            self._update(phase=phase, error=error, message="", busy=False)
 
     def _job(self, force_full: bool) -> None:
         with self._job_lock:
@@ -241,25 +263,23 @@ class EngineService:
                     return
                 # A fresh event per job: cancelling one job must not stop the next
                 self._cancel = cancel = threading.Event()
+                self._superseded = False
             started = time.perf_counter()
             binary_manager.prepend_bin_to_path()
             try:
                 self._run_job(force_full, cancel)
             except EngineCancelled:
-                if self._stop.is_set() or self._external:
+                with self._lock:
+                    # Another check or a repair follows and reports; the user did not cancel anything
+                    quiet = self._stop.is_set() or self._external or self._superseded
+                if quiet or process_tracker.tracker.in_maintenance:
                     return
-                snap = self.snapshot()
-                if not snap.can_download:
-                    phase = PARTIAL if snap.can_parse else UNAVAILABLE
-                    self._update(phase=phase, error=ERR_CANCELLED, message="", busy=False)
-                else:
-                    self._update(busy=False, message="")
+                self._settle(ERR_CANCELLED)
             logger.info("[ENGINE] 檢查結束: phase=%s elapsed=%.2fs", self.snapshot().phase, time.perf_counter() - started)
 
     def _run_job(self, force_full: bool, cancel: threading.Event) -> None:
         binary_manager.remove_partial_downloads()
         ytdlp_folder.recover()
-        problem = self._find_folder_problem()
         state = self._load_state()
         if binary_manager.apply_pending_update(cancel):
             force_full = True
@@ -270,14 +290,16 @@ class EngineService:
             binary_manager._check_cancelled(cancel)
             if versions.get("yt-dlp.exe") is None and ytdlp_folder.is_installed():
                 # A damaged folder build must not hide a single file that works
-                if ytdlp_folder.discard_current():
+                if ytdlp_folder.discard_current(cancel):
                     versions = binary_manager.check_versions(cancel)
                     binary_manager._check_cancelled(cancel)
         report = self._report_from(versions)
         self._remember(report)
+        self._publish(report, busy=True)
+        # After the engines: an unreachable network folder must not delay them
+        problem = self._find_folder_problem()
         if problem:
             self._update(folder_problem=problem)
-        self._publish(report, busy=True)
 
         if not (report.ytdlp_ok and report.ffmpeg_ok and report.ffprobe_ok and report.deno_ok):
             report = self._install_missing(report, cancel)
@@ -361,24 +383,35 @@ class EngineService:
 
     def _apply_pending_until_done(self) -> None:
         """A finished update waits here until no engine is running, then replaces yt-dlp."""
+        delay = APPLY_RETRY_S
         while not self._stop.is_set() and binary_manager.has_pending_update():
             with self._lock:
                 if self._rerun:
                     return
+                if self._cancel.is_set() and not self._external:
+                    # Left over from a job that was cancelled; applying is a new piece of work
+                    self._cancel = threading.Event()
+                cancel = self._cancel
             # Cheap test first: validating starts a process
             if not self._external and process_tracker.tracker.run_when_idle(lambda: None):
                 with self._job_lock:
-                    applied = binary_manager.apply_pending_update(self._cancel)
+                    applied = binary_manager.apply_pending_update(cancel)
                     if applied:
-                        versions = binary_manager.check_versions(self._cancel)
-                        if self._stop.is_set():
+                        versions = binary_manager.check_versions(cancel)
+                        if binary_manager.interrupted(cancel):
+                            # An unfinished check would look like missing engines
+                            with self._lock:
+                                self._force_full = True
+                                self._rerun = not self._stop.is_set()
                             return
                         report = self._report_from(versions)
                         self._remember(report)
                         self._publish(report)
                 if applied or not binary_manager.has_pending_update():
                     return
-            self._wake.wait(APPLY_RETRY_S)
+                # The file is held by somebody else, perhaps a second window: ask less and less often
+                delay = min(delay * 2, APPLY_RETRY_MAX_S)
+            self._wake.wait(delay)
             self._wake.clear()
 
     # -- results -------------------------------------------------------------------------------
@@ -444,28 +477,16 @@ class EngineService:
             logger.info("引擎狀態檔無法使用，將完整檢查: %s", type(e).__name__)
         return {}
 
-    @staticmethod
-    def _file_identity(name: str) -> Optional[Dict[str, Any]]:
-        try:
-            if name == "yt-dlp.exe":
-                # A change from one build to the other, or of any library, is a change of the engine
-                st = os.stat(binary_manager.ytdlp_path())
-                folder = ytdlp_folder.fingerprint() if ytdlp_folder.is_installed() else ""
-                return {"size": st.st_size, "mtime_ns": st.st_mtime_ns, "folder": folder}
-            st = os.stat(binary_manager.get_bin_dir() / name)
-            return {"size": st.st_size, "mtime_ns": st.st_mtime_ns}
-        except OSError:
-            return None
-
     def _trusted_versions(self, state: Dict[str, Any]) -> Optional[Dict[str, Optional[str]]]:
         """Versions of the last verification when no engine file changed since; None otherwise."""
         known = state.get("engines")
         if not isinstance(known, dict):
             return None
-        versions: Dict[str, Optional[str]] = {}
+        versions = binary_manager.Versions()
         for name in ENGINE_FILES:
             entry = known.get(name)
-            identity = self._file_identity(name)
+            identity = binary_manager.file_identity(name)
+            versions.identities[name] = identity
             if not isinstance(entry, dict) or identity is None:
                 return None
             version = entry.get("version")
@@ -487,7 +508,9 @@ class EngineService:
         }
         engines: Dict[str, Any] = {}
         for name, version in versions.items():
-            identity = self._file_identity(name)
+            # As it was when it was checked. Read again now, a file that changed meanwhile would
+            # be trusted for good.
+            identity = report.identities.get(name)
             if version and identity is not None:
                 engines[name] = {**identity, "version": version}
         new_state = {

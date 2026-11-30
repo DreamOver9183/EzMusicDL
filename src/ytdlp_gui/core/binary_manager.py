@@ -66,6 +66,22 @@ _HASH_RE = re.compile(r"(?<![0-9A-Fa-f])[0-9A-Fa-f]{64}(?![0-9A-Fa-f])")
 on_engine_failure: Optional[Callable[[str], None]] = None
 
 
+def file_identity(name: str) -> Optional[Dict[str, object]]:
+    """What has to stay the same for an engine to be trusted without running it."""
+    from . import ytdlp_folder
+
+    try:
+        if name == "yt-dlp.exe":
+            # A change from one build to the other, or of any library, is a change of the engine
+            st = os.stat(ytdlp_path())
+            folder = ytdlp_folder.fingerprint() if ytdlp_folder.is_installed() else ""
+            return {"size": st.st_size, "mtime_ns": st.st_mtime_ns, "folder": folder}
+        st = os.stat(get_bin_dir() / name)
+        return {"size": st.st_size, "mtime_ns": st.st_mtime_ns}
+    except OSError:
+        return None
+
+
 class EngineCancelled(Exception):
     """An engine check or download was cancelled."""
 
@@ -93,6 +109,8 @@ class BootstrapReport:
     data_writable: bool = False
     logs_writable: bool = False
     stages_log: List[str] = field(default_factory=list)
+    # Taken before the engines were run. Written to the state file instead of what is on disk later.
+    identities: Dict[str, Optional[Dict[str, object]]] = field(default_factory=dict)
     error_message: str = ""
 
 
@@ -122,6 +140,11 @@ def ytdlp_path() -> Path:
 def get_ffmpeg_location() -> Optional[str]:
     ffmpeg = get_bin_dir() / "ffmpeg.exe"
     return str(ffmpeg.parent) if ffmpeg.exists() else None
+
+
+def interrupted(cancel: Optional[threading.Event]) -> bool:
+    """Cancelled or closing: a check that failed now proves nothing."""
+    return (cancel is not None and cancel.is_set()) or process_tracker.tracker.shutting_down
 
 
 def _check_cancelled(cancel: Optional[threading.Event]) -> None:
@@ -198,6 +221,27 @@ def parse_checksum(text: str, file_name: str) -> str:
 def _verify_checksum(actual: str, expected: str, file_name: str) -> None:
     if actual.lower() != expected.lower():
         raise ChecksumError(f"{file_name} 的雜湊與官方公布的不符")
+
+
+_IDLE_WAIT_S = 600.0
+
+
+def _wait_idle(action: Callable[[], object], cancel: Optional[threading.Event]) -> bool:
+    """Run the action as soon as no engine is running. False when that takes too long."""
+    end = time.monotonic() + _IDLE_WAIT_S
+    while True:
+        _check_cancelled(cancel)
+        if process_tracker.tracker.run_when_idle(action):
+            return True
+        if process_tracker.tracker.shutting_down or time.monotonic() > end:
+            return False
+        time.sleep(0.2)
+
+
+def _install_file(staged: Path, target: Path) -> None:
+    """Put a verified engine in place. Refused with PermissionError while any engine is running."""
+    if not process_tracker.tracker.run_when_idle(lambda: os.replace(staged, target)):
+        raise PermissionError("an engine is running")
 
 
 def sha256_file(path: Path) -> str:
@@ -331,7 +375,10 @@ def _download_ytdlp_to(
         _verify_checksum(actual, expected, "yt-dlp.exe")
         ver = _validate_ytdlp(tmp_path, cancel)
         _check_cancelled(cancel)
-        tmp_path.replace(target_path)
+        if target_path.name == YTDLP_PENDING_NAME:
+            os.replace(tmp_path, target_path)  # not in use by anybody
+        else:
+            _install_file(tmp_path, target_path)
         return ver
     except Exception:
         try:
@@ -367,7 +414,7 @@ def apply_pending_update(cancel: Optional[threading.Event] = None) -> bool:
     try:
         _validate_ytdlp(pending, cancel)
     except Exception as e:
-        if cancel is not None and cancel.is_set():
+        if interrupted(cancel):
             return False
         logger.warning("捨棄無效的待更新 yt-dlp 檔案: %s", e)
         try:
@@ -469,8 +516,14 @@ def _download_and_extract_ffmpeg(
                     if not _check_executable(staged, "-version", cancel):
                         raise RuntimeError("FFmpeg 無法在此電腦執行")
             _check_cancelled(cancel)
-            for exe in ("ffmpeg.exe", "ffprobe.exe"):
-                (bin_dir / f"{exe}.tmp").replace(bin_dir / exe)
+
+            def install_both() -> None:
+                for exe in ("ffmpeg.exe", "ffprobe.exe"):
+                    os.replace(bin_dir / f"{exe}.tmp", bin_dir / exe)
+
+            # Both or none, and only while nobody uses them; what was downloaded is not wrong
+            if not _wait_idle(install_both, cancel):
+                raise RuntimeError("引擎使用中，無法替換 FFmpeg")
 
             report_fn("FFmpeg 下載完成", 72)
             return True
@@ -517,7 +570,9 @@ def _download_and_extract_deno(
         if not _check_executable(staged, "--version", cancel):
             raise RuntimeError("Deno 無法在此電腦執行")
         _check_cancelled(cancel)
-        staged.replace(bin_dir / "deno.exe")
+        target = bin_dir / "deno.exe"
+        if not _wait_idle(lambda: os.replace(staged, target), cancel):
+            raise RuntimeError("引擎使用中，無法替換 Deno")
         report_fn("Deno 輔助元件準備完成", 78)
         return True
     except EngineCancelled:
@@ -539,10 +594,19 @@ def _download_and_extract_deno(
     return False
 
 
-def check_versions(cancel: Optional[threading.Event] = None) -> Dict[str, Optional[str]]:
+class Versions(Dict[str, Optional[str]]):
+    """Version lines by file name, with the identities the files had when they were checked."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.identities: Dict[str, Optional[Dict[str, object]]] = {}
+
+
+def check_versions(cancel: Optional[threading.Event] = None) -> Versions:
     """Version line of every engine (None when missing or unusable). All run at the same time, once."""
     bin_dir = get_bin_dir()
-    found: Dict[str, Optional[str]] = {}
+    found = Versions()
+    found.identities = {name: file_identity(name) for name in ENGINE_FILES}
 
     def check(name: str) -> None:
         path = ytdlp_path() if name == "yt-dlp.exe" else bin_dir / name
@@ -667,6 +731,8 @@ def run_environment_bootstrap(
     ytdlp_folder.recover()
     apply_pending_update(cancel)
     current = check_versions(cancel)
+    if current["yt-dlp.exe"] is None and ytdlp_folder.is_installed() and ytdlp_folder.discard_current(cancel):
+        current = check_versions(cancel)
 
     emit(1, s1, "正在檢查 yt-dlp 是否有新版本...", 20)
     latest = fetch_latest_ytdlp_tag(timeout=6)
@@ -699,7 +765,10 @@ def run_environment_bootstrap(
         _download_and_extract_deno(bin_dir, lambda msg, pct: emit(2, s2, msg, pct), cancel)
 
     emit(3, s3, "正在重新驗證下載與轉檔元件...", 84)
-    fill_report(report, check_versions(cancel))
+    final = check_versions(cancel)
+    if final["yt-dlp.exe"] is None and ytdlp_folder.is_installed() and ytdlp_folder.discard_current(cancel):
+        final = check_versions(cancel)  # the single file that was just installed
+    fill_report(report, final)
 
     missing_items = []
     if not report.ytdlp_ok:
@@ -737,6 +806,7 @@ def ffmpeg_version_from(line: Optional[str]) -> str:
 
 def fill_report(report: BootstrapReport, versions: Dict[str, Optional[str]]) -> None:
     """Copy the version lines of check_versions() into a report."""
+    report.identities = dict(getattr(versions, "identities", {}))
     report.ytdlp_version = versions.get("yt-dlp.exe") or ""
     report.ytdlp_ok = versions.get("yt-dlp.exe") is not None
     report.ffmpeg_version = ffmpeg_version_from(versions.get("ffmpeg.exe"))

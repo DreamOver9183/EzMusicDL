@@ -179,12 +179,15 @@ def apply_pending(cancel: Optional[threading.Event] = None) -> bool:
     """Swap in the staged version while no engine is running; otherwise it stays for later."""
     bin_dir = binary_manager.get_bin_dir()
     new = bin_dir / NEW
+    # Two failed renames can leave the working version in the old place: put it back first
+    recover()
     if not has_pending() or _is_link(new):
         return False
     try:
         binary_manager._validate_ytdlp(new / "yt-dlp.exe", cancel)
     except Exception as e:
-        if cancel is not None and cancel.is_set():
+        # While closing or cancelling nothing can be started, which says nothing about the files
+        if binary_manager.interrupted(cancel):
             return False
         logger.warning("捨棄無效的待更新 yt-dlp 資料夾: %s", e)
         _try_remove(new)
@@ -201,9 +204,18 @@ def apply_pending(cancel: Optional[threading.Event] = None) -> bool:
     return True
 
 
-def discard_current() -> bool:
-    """Take a folder build that does not run out of use, so that the single file is used again."""
+def discard_current(cancel: Optional[threading.Event] = None) -> bool:
+    """
+    Take a folder build that does not run out of use - but only when the single file was just seen
+    running. A timeout or a virus scan also looks like "does not run", and an engine that might work
+    tomorrow is worth more than none.
+    """
     bin_dir = binary_manager.get_bin_dir()
+    single = bin_dir / "yt-dlp.exe"
+    if not single.is_file() or binary_manager._run_version_cmd(single, "--version", cancel) is None:
+        return False
+    if binary_manager.interrupted(cancel):
+        return False
 
     def move_away() -> None:
         os.rename(bin_dir / NAME, bin_dir / OLD)

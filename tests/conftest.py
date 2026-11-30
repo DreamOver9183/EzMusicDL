@@ -15,6 +15,14 @@ import pytest
 from ytdlp_gui.core import ytdlp_wrapper
 
 
+# Threads that a test leaves behind go on after its fixtures are gone. They then see the tracker of the
+# module, not the one of the test, and must not be able to start the real engine (and reach the network).
+from ytdlp_gui.core import process_tracker as _process_tracker_module
+
+MODULE_TRACKER = _process_tracker_module.tracker
+MODULE_TRACKER.shutdown()
+
+
 class OfflineViolation(RuntimeError):
     """Raised when an unmocked network or yt-dlp operation is attempted in offline tests."""
 

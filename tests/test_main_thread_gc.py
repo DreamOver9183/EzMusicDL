@@ -50,7 +50,7 @@ def test_background_allocations_do_not_collect_but_the_main_thread_does():
     thread.join()
     assert Cycle.collected_on == []
     for _ in range(FULL_EVERY):
-        root.jobs["job"]()
+        root.jobs.pop("job")()  # every run has to schedule the next one
     assert Cycle.collected_on == [threading.main_thread()]
     collector.stop()
 

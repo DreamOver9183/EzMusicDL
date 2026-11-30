@@ -98,7 +98,8 @@ def _subprocess_env() -> Dict[str, str]:
 
 def find_ytdlp() -> str:
     """yt-dlp in the portable bin/. A program of that name elsewhere on PATH is never used."""
-    return str(binary_manager.ytdlp_path())
+    # Not between the two renames of an update, where neither path exists for a moment
+    return str(process_tracker.tracker.synchronized(binary_manager.ytdlp_path))
 
 
 def _uses_system_store() -> bool:
@@ -1028,6 +1029,12 @@ def download(
         if _is_cancelled():
             _set_last_error("")
             return -1
+
+        if not info_sent and progress_callback:
+            # A download that failed early has no "[download]" line but may know its title
+            info = _read_info(info_file)
+            if info:
+                progress_callback({"info": info})
 
         elapsed_ms = int((time.perf_counter() - started) * 1000)
         full_stderr = "\n".join(stderr_lines)

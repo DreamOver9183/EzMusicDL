@@ -90,11 +90,11 @@ def test_file_evaluation_states(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
             raise PermissionError("Access denied simulated")
         return orig_open(file, *args, **kwargs)
 
-    monkeypatch.setattr(builtins, "open", mock_open)
-    unreadable_cm = DummyCookieManager(unreadable_file)
-    tracker_unreadable = CookieStatusTracker(unreadable_cm)
-    assert tracker_unreadable.status == ATTENTION
-    monkeypatch.undo()
+    with monkeypatch.context() as m:
+        m.setattr(builtins, "open", mock_open)
+        unreadable_cm = DummyCookieManager(unreadable_file)
+        tracker_unreadable = CookieStatusTracker(unreadable_cm)
+        assert tracker_unreadable.status == ATTENTION
 
     # 6. Valid file with content -> LOADED
     valid_file = tmp_path / "valid_cookies.txt"

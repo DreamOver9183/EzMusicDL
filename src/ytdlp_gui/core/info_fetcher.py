@@ -148,7 +148,7 @@ class InfoFetcher:
 
             if not item or item.status == DownloadStatus.CANCELLED:
                 return "cancelled"
-            if item.status != DownloadStatus.PENDING:
+            if item.status not in (DownloadStatus.PENDING, DownloadStatus.FAILED):
                 # The download reports the same information by itself
                 return "not-needed"
             url = item.url
