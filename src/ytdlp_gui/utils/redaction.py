@@ -17,7 +17,7 @@ from typing import Dict, FrozenSet, NamedTuple, Set
 from urllib.parse import quote, unquote
 import urllib.request
 
-import requests
+from .lazy import requests
 
 OMITTED = "(內容可能含帳號密碼，已省略)"
 MASK = "***"

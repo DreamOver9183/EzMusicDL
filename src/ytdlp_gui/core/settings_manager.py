@@ -6,10 +6,13 @@ and defaults output_directory to the system Downloads folder.
 
 import json
 import logging
+import os
 import threading
+import uuid
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any, Dict, Optional
 
+from ytdlp_gui.utils.background_writer import BackgroundWriter
 from ytdlp_gui.utils.paths import get_data_dir, get_default_downloads_dir
 from ytdlp_gui.utils.redaction import register_proxy
 
@@ -17,19 +20,35 @@ from ytdlp_gui.utils.redaction import register_proxy
 def _write_json_with_timeout(path: Path, data: Dict[str, Any], timeout: float = 3.0) -> bool:
     """Write JSON to disk in a worker thread with a hard timeout."""
     result = [False]
+    abandoned = [False]
+    commit_lock = threading.Lock()
+    temp = path.with_name(f"{path.name}.{uuid.uuid4().hex}.tmp")
 
     def _do_write():
         try:
-            with open(path, "w", encoding="utf-8") as f:
+            with open(temp, "w", encoding="utf-8") as f:
                 json.dump(data, f, indent=2, ensure_ascii=False)
-            result[0] = True
+                f.flush()
+                os.fsync(f.fileno())
+            # A write that comes too late must not replace newer settings
+            with commit_lock:
+                if not abandoned[0]:
+                    os.replace(temp, path)
+                    result[0] = True
         except Exception:
             pass
+        finally:
+            try:
+                temp.unlink(missing_ok=True)
+            except OSError:
+                pass
 
     thread = threading.Thread(target=_do_write, daemon=True)
     thread.start()
     thread.join(timeout)
-    return result[0]
+    with commit_lock:
+        abandoned[0] = True
+        return result[0]
 
 
 class SettingsManager:
@@ -39,6 +58,8 @@ class SettingsManager:
         self.logger = logging.getLogger(__name__)
         self.settings_dir = self._get_settings_directory()
         self.settings_file = self.settings_dir / "settings.json"
+        self._save_lock = threading.Lock()
+        self._writer: Optional[BackgroundWriter] = None
         self.DEFAULT_SETTINGS = {
             "output_directory": str(get_default_downloads_dir()),
             "max_concurrent_downloads": 2,
@@ -76,9 +97,31 @@ class SettingsManager:
             self.logger.error("讀取設定檔失敗: %s", e)
 
     def save_settings(self):
-        """Save current settings to file."""
+        """Save current settings to file. The main thread does not wait for the disk (see enable_...)."""
+        writer = self._writer
+        if (
+            writer is not None
+            and threading.current_thread() is threading.main_thread()
+            and writer.request()
+        ):
+            return
+        self._save_settings_now()
+
+    def enable_background_saving(self) -> None:
+        if self._writer is None:
+            self._writer = BackgroundWriter(self._save_settings_now, "settings-writer")
+
+    def finish_saving(self) -> None:
+        """Before the program ends: stop the writer and write the final state here."""
+        if self._writer is not None:
+            self._writer.close()
+        self._save_settings_now()
+
+    def _save_settings_now(self):
         try:
-            if not _write_json_with_timeout(self.settings_file, self.settings):
+            with self._save_lock:
+                saved = _write_json_with_timeout(self.settings_file, dict(self.settings))
+            if not saved:
                 self.logger.warning("設定檔寫入逾時，已略過")
                 return
             self.logger.info("設定已儲存")

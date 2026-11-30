@@ -990,9 +990,20 @@ class SettingsView(ctk.CTkScrollableFrame):
             logger.debug("設定頁 poll 異常: %s", type(exc).__name__)
 
         try:
-            self._poll_job = self.after(100, self._poll_step)
+            # Also while hidden: an application update that has been started must still be able to finish
+            self._poll_job = self.after(100 if self._shown else 500, self._poll_step)
         except Exception:
             self._poll_job = None
+
+    _shown = False
+
+    def set_shown(self, shown: bool) -> None:
+        """Called by the main window when the page is switched to or away from."""
+        self._shown = shown
+        if shown and self._poll_job:
+            # Not only after the slow interval of a hidden page
+            self.after_cancel(self._poll_job)
+            self._poll_job = self.after(1, self._poll_step)
 
     def on_show(self) -> None:
         """Called when Settings page becomes visible."""

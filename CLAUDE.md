@@ -40,6 +40,11 @@
 - 音量刻度與 MP3Gain 相同（89 dB = -18 LUFS）；FFmpeg 量測一律開 `dualmono`。
 - 引擎（yt-dlp、FFmpeg、Deno）的狀態只由 `core/engine_service.py` 管理，在背景檢查、安裝與更新；主視窗先出現。能不能解析／下載由 `can_parse`／`can_download` 決定，接在 `DownloadManager.engine_gate`／`parse_gate` 與 `WorkbenchController.engine_ready`，不要另外判斷。主執行緒不執行任何引擎；`get_engine_status()` 會執行 4 個行程，畫面一律用 `EngineService.status_dict()`。
 - 替換引擎檔一律在 `process_tracker.tracker.run_when_idle()` 內，與啟動行程互斥。引擎下載一律比對同一個 release 的官方 SHA-256，**比對通過才可以執行或替換**。
+- yt-dlp 優先使用資料夾版 `bin/yt-dlp/`（`core/ytdlp_folder.py`），啟動時間不到單一執行檔的一半；`bin/yt-dlp.exe` 保留為後備。目前使用的是哪一個，一律問 `binary_manager.ytdlp_path()`。更新以整個資料夾替換；只刪除 `ytdlp_folder` 列出的資料夾，且不跟進連結。
+- 頁面要實作 `set_shown()`：隱藏時只記住資料、不建立清單，顯示後先建立看得到的部分，其餘以 `after` 分批。清單原地更新，沒有變的列不重建。
+- 存檔（佇列、設定）在主執行緒交給 `utils/background_writer.py`，不等磁碟；背景執行緒仍同步寫入；結束前由 `stop_all_downloads`／`finish_saving` 同步寫出最終狀態。快照要在存檔鎖內取得，舊狀態不可覆蓋新狀態。
+- 垃圾回收只在主執行緒執行（`gui/main_thread_gc.py`）。`requests` 經 `utils/lazy.py` 延後匯入。
+- 批次匯入的項目若馬上開始下載，歌名等資訊由下載本身回報（`apply_info`），不另外取資訊；已經有的值不覆蓋。
 - `bin/` 以外的 yt-dlp（例如 `PATH` 上的）一律不使用。
 - 大量列的表格用 `ttk.Treeview`（不受 CustomTkinter 縮放管理，字型與列高要自己乘縮放）。
 - 通知：背景執行緒只呼叫 `show_success`／`show_error`（只放佇列），顯示由 `NotificationManager.start()` 在主執行緒輪詢。
@@ -177,6 +182,9 @@
 - 打包會刪掉 `dist/` 內其他檔案 → 舊版 `clean_build()` 刪除整個 `dist/` → 現在只刪本次產物；新增清理目標時保留這個限制，遇到 junction 或符號連結不跟進。
 - 打包 zip 可能收進使用者資料 → 比對資料夾名稱沒轉小寫，`Data/`、`Bin/` 繞過排除；`rglob` 會走進 junction → 比對前轉小寫，走訪時略過連結。
 - 打包版會執行放在執行檔旁的 Python 檔（實測） → `setup_paths` 把 `src/` 或執行檔資料夾排到 `sys.path` 最前面，PyInstaller 依 `sys.path` 順序找模組 → 打包版不加任何模組路徑；驗收畫面用 `EasyMusicDL.exe --ui-selfcheck <新的報告檔>`（隔離資料夾、不連網、不啟動行程）。需要操作更多功能時，在複本加入驗收程式另外打包，並比對模組與 CI 版相同。
+- 背景執行緒卡住好幾秒，堆疊停在 `tkinter/font.py` 的 `__del__`（實測） → Python 的循環垃圾回收在任何執行緒都可能觸發，銷毀的元件與字型會從背景執行緒呼叫 Tk → 關閉自動回收，改由主執行緒定時回收。
+- `root.update()` 不返回，或一次把分批工作全部做完 → 分批的 `after` 在處理事件期間又到期 → 測試分批行為用 `after(…, quit)` 加 `mainloop()`。
+- 測試記錄的呼叫次數偶爾少一筆 → 多個行程同時 append 同一個檔，Windows 上會互相覆蓋 → 在單一行程內記錄。
 - 首次啟動時主視窗停頓 → `ProcessTracker` 在鎖內啟動行程，防毒掃描大型引擎檔時 `CreateProcess` 要好幾秒，主執行緒讀 `shutting_down` 也要等鎖 → 這兩個旗標不取鎖；關閉時先設旗標再取鎖。
 - 按鈕按下後永遠停用 → 重試後的狀態和之前相同，畫面因「狀態沒變」略過更新 → 重試時先發佈一個中間狀態，並在不忙碌時恢復按鈕。
 - 橫幅第一次顯示時文字是空的 → 綁在外框的 `<Configure>` 發生時，內層標籤還沒有寬度 → 綁在要量寬度的那個元件上。

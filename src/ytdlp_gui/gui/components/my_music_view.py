@@ -17,6 +17,9 @@ from ytdlp_gui.gui.library_model import Track, describe_track
 from ytdlp_gui.gui.theme import COLORS, font, mono_font
 from ytdlp_gui.utils import shell_actions
 
+FIRST_ROWS = 8
+MORE_ROWS = 2
+
 
 class MyMusicView(ctk.CTkFrame):
     """
@@ -43,6 +46,10 @@ class MyMusicView(ctk.CTkFrame):
         self._poll_timer: Optional[str] = None
         self._search_timer: Optional[str] = None
         self._batch_timer: Optional[str] = None
+        # A hidden page knows its songs (the sidebar shows their number) but builds no rows
+        self._shown = False
+        self._rows_by_path: Dict[Path, Any] = {}
+        self._more_note: Optional[Any] = None
         self._resize_timer: Optional[str] = None
         self._last_view_width: int = 0
 
@@ -376,8 +383,13 @@ class MyMusicView(ctk.CTkFrame):
                 if row_w <= 20:
                     row_w = max(100, self.list_scroll.winfo_width() - int(24 * scaling))
                 avail = max(40, row_w - int(92 * scaling))
+                # Showing the page again also ends up here; nothing to measure for the same width
+                if getattr(row, "_fitted_for", None) == (avail, scaling):
+                    continue
+                row._fitted_for = (avail, scaling)
                 fitted = fit_text(raw_t, avail, scaled_measure(row, self._row_title_font))
-                row._title_label.configure(text=fitted)
+                if row._title_label.cget("text") != fitted:
+                    row._title_label.configure(text=fitted)
 
     def _update_path_display(self) -> None:
         """Update and truncate path display text according to available width."""
@@ -473,7 +485,7 @@ class MyMusicView(ctk.CTkFrame):
                 count = self.controller.total if self.controller.phase != "error" else 0
                 self.on_count_changed(count)
 
-        self._poll_timer = self.after(100, self._poll_controller)
+        self._poll_timer = self.after(100 if self._shown else 500, self._poll_controller)
 
     def _on_user_refresh(self) -> None:
         """Handle user clicking the Refresh button: clear notice and trigger scan."""
@@ -495,8 +507,29 @@ class MyMusicView(ctk.CTkFrame):
         self.render_count += 1
         self._sync_view()
 
+    def set_shown(self, shown: bool) -> None:
+        """Called by the main window when the page is switched to or away from."""
+        self._shown = shown
+        if shown and self._poll_timer:
+            # Not only after the slow interval of a hidden page
+            self.after_cancel(self._poll_timer)
+            self._poll_timer = self.after(1, self._poll_controller)
+        if not shown:
+            # Unfinished rows are built when the page is shown again
+            self._cancel_batch()
+
+    def _cancel_batch(self) -> None:
+        if self._batch_timer:
+            try:
+                self.after_cancel(self._batch_timer)
+            except Exception:
+                pass
+            self._batch_timer = None
+
     def _sync_view(self) -> None:
         """Synchronize UI with controller state (phase, counts, rows, selection)."""
+        if not self._shown:
+            return
         self._update_path_display()
 
         # Update count label
@@ -558,31 +591,41 @@ class MyMusicView(ctk.CTkFrame):
         same_content = (
             visible == self._rendered_tracks
             and hidden_count == self._rendered_hidden_count
-            and bool(self._row_widgets)
+            and len(self._row_widgets) == len(visible)
+            or self._batch_timer is not None
+            and visible == self._rendered_tracks
+            and hidden_count == self._rendered_hidden_count
         )
 
         if same_content:
             # List contents did not change, only update selection styles
             self._update_selection_ui()
         else:
-            # Recreate rows in batches
-            self._clear_list_scroll()
-            self._rendered_tracks = list(visible)
-            self._rendered_hidden_count = hidden_count
-            self._batch_render(
-                tracks=visible,
-                start_idx=0,
-                hidden_count=hidden_count,
-            )
+            self._render_rows(list(visible), hidden_count)
+
+    def _render_rows(self, visible: List[Track], hidden_count: int) -> None:
+        """Show these songs. Rows of songs that did not change are kept and only moved."""
+        self._cancel_batch()
+        if self._more_note is not None:
+            self._more_note.destroy()
+            self._more_note = None
+        wanted = {track.path: track for track in visible}
+        for path, row in list(self._rows_by_path.items()):
+            if wanted.get(path) != row._track:
+                del self._rows_by_path[path]
+                row.destroy()
+        for index, track in enumerate(visible):
+            row = self._rows_by_path.get(track.path)
+            if row is not None and row.grid_info().get("row") != index:
+                row.grid(row=index)
+        self._row_widgets = [self._rows_by_path[t.path] for t in visible if t.path in self._rows_by_path]
+        self._rendered_tracks = list(visible)
+        self._rendered_hidden_count = hidden_count
+        self._batch_render(tracks=visible, start_idx=0, hidden_count=hidden_count)
 
     def _clear_list_scroll(self) -> None:
         """Cancel ongoing batch render and remove all row widgets."""
-        if self._batch_timer:
-            try:
-                self.after_cancel(self._batch_timer)
-            except Exception:
-                pass
-            self._batch_timer = None
+        self._cancel_batch()
 
         for child in self.list_scroll.winfo_children():
             try:
@@ -590,6 +633,8 @@ class MyMusicView(ctk.CTkFrame):
             except Exception:
                 pass
         self._row_widgets = []
+        self._rows_by_path = {}
+        self._more_note = None
         self._rendered_tracks = []
         self._rendered_hidden_count = 0
         self._active_status_view = None
@@ -665,14 +710,17 @@ class MyMusicView(ctk.CTkFrame):
             self._active_status_view = None
 
     def _batch_render(self, tracks: List[Track], start_idx: int, hidden_count: int) -> None:
-        """Build rows in non-blocking batches of 20 with after() scheduling."""
-        batch_size = 20
-        end_idx = min(start_idx + batch_size, len(tracks))
-
-        for idx in range(start_idx, end_idx):
-            track = tracks[idx]
-            row_widget = self._create_row(idx, track)
-            self._row_widgets.append(row_widget)
+        """Build the missing rows: what fits on the screen at once, the rest a few at a time."""
+        self._batch_timer = None
+        budget = FIRST_ROWS if start_idx == 0 else MORE_ROWS
+        end_idx = start_idx
+        while end_idx < len(tracks) and budget > 0:
+            track = tracks[end_idx]
+            if track.path not in self._rows_by_path:
+                self._rows_by_path[track.path] = self._create_row(end_idx, track)
+                budget -= 1
+            end_idx += 1
+        self._row_widgets = [self._rows_by_path[t.path] for t in tracks if t.path in self._rows_by_path]
 
         if end_idx < len(tracks):
             self._batch_timer = self.after(
@@ -680,9 +728,9 @@ class MyMusicView(ctk.CTkFrame):
                 lambda: self._batch_render(tracks, end_idx, hidden_count),
             )
         else:
-            self._batch_timer = None
             if hidden_count > 0:
                 note_box = ctk.CTkFrame(self.list_scroll, fg_color="transparent")
+                self._more_note = note_box
                 note_box.grid(row=len(tracks), column=0, sticky="ew", pady=(12, 16))
                 ctk.CTkLabel(
                     note_box,

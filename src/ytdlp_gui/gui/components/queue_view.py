@@ -25,6 +25,9 @@ from ytdlp_gui.utils.shell_actions import reveal_file
 
 logger = logging.getLogger(__name__)
 
+FIRST_CARDS = 5
+MORE_CARDS = 1
+
 
 class QueueView(ctk.CTkFrame):
     """Full-width download queue management view."""
@@ -45,6 +48,12 @@ class QueueView(ctk.CTkFrame):
         self.render_count: int = 0
         self.current_filter: str = "all"
         self._last_items: List[Any] = []
+        # A hidden page only remembers the items; cards are built when it is shown, the visible ones
+        # at once and the rest in small steps
+        self._shown = False
+        self._stale = False
+        self._limit = FIRST_CARDS
+        self._fill_timer: Optional[str] = None
         self._last_models: List[CardModel] = []
         self._cards: Dict[str, QueueCard] = {}
         self._msg_timer: Optional[str] = None
@@ -241,7 +250,30 @@ class QueueView(ctk.CTkFrame):
             except Exception:
                 pass
             self._msg_timer = None
+        self._cancel_fill()
         super().destroy()
+
+    def set_shown(self, shown: bool) -> None:
+        """Called by the main window when the page is switched to or away from."""
+        self._shown = shown
+        if not shown:
+            self._cancel_fill()
+        elif self._stale:
+            self._update_counts()
+            self._render_cards()
+
+    def _cancel_fill(self) -> None:
+        if self._fill_timer is not None:
+            try:
+                self.after_cancel(self._fill_timer)
+            except Exception:
+                pass
+            self._fill_timer = None
+
+    def _fill_more(self) -> None:
+        self._fill_timer = None
+        self._limit += MORE_CARDS
+        self._render_cards()
 
     def get_cards(self) -> List[QueueCard]:
         """Return list of current cards in presentation order."""
@@ -274,6 +306,7 @@ class QueueView(ctk.CTkFrame):
         if key not in QUEUE_FILTERS:
             key = "all"
         self.current_filter = key
+        self._limit = FIRST_CARDS
         self._update_filter_capsule_styles()
         self._render_cards()
 
@@ -300,9 +333,14 @@ class QueueView(ctk.CTkFrame):
         """Refresh queue view with latest snapshot items."""
         self.render_count += 1
         self._last_items = list(items)
+        if not self._shown:
+            self._stale = True
+            return
+        self._update_counts()
+        self._render_cards()
 
-        # 1. Update filter counts and button states
-        counts = filter_counts(items)
+    def _update_counts(self) -> None:
+        counts = filter_counts(self._last_items)
         for key, btn in self.filter_buttons.items():
             lbl = QUEUE_FILTER_LABELS.get(key, key)
             btn.configure(text=f"{lbl} {counts.get(key, 0)}")
@@ -317,12 +355,13 @@ class QueueView(ctk.CTkFrame):
             state="normal" if counts.get("completed", 0) > 0 else "disabled"
         )
 
-        self._render_cards()
-
     def _render_cards(self) -> None:
         filtered_items = filter_items(self._last_items, self.current_filter)
-        visible_items = filtered_items[:100]
-        overflow_count = max(0, len(filtered_items) - 100)
+        self._stale = False
+        capped_items = filtered_items[:100]
+        visible_items = capped_items[: self._limit]
+        complete = len(visible_items) == len(capped_items)
+        overflow_count = max(0, len(filtered_items) - 100) if complete else 0
 
         current_models = [build_card_model(it) for it in visible_items]
         plan = plan_card_updates(self._last_models, current_models)
@@ -369,7 +408,9 @@ class QueueView(ctk.CTkFrame):
             if new_order != prev_order:
                 if self.overflow_label.winfo_manager():
                     self.overflow_label.pack_forget()
-                for card_id in new_order:
+                # Cards added at the end leave the others where they are
+                appended = new_order[: len(prev_order)] == prev_order
+                for card_id in new_order[len(prev_order) :] if appended else new_order:
                     card = self._cards.get(card_id)
                     if card:
                         card.pack_forget()
@@ -400,6 +441,10 @@ class QueueView(ctk.CTkFrame):
                     self.go_to_parse_button.pack_forget()
 
         self._last_models = current_models
+        if complete:
+            self._cancel_fill()
+        elif self._shown and self._fill_timer is None:
+            self._fill_timer = self.after(15, self._fill_more)
 
     # -----------------------------------------------------------------------
     # Status Message Helpers

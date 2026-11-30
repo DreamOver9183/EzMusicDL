@@ -22,6 +22,9 @@ from ytdlp_gui.utils.shell_actions import reveal_file
 
 logger = logging.getLogger(__name__)
 
+FIRST_CARDS = 6
+MORE_CARDS = 1
+
 
 class QueuePanel(ctk.CTkFrame):
     """Right-side live download queue panel."""
@@ -50,6 +53,10 @@ class QueuePanel(ctk.CTkFrame):
         self._last_models: List[CardModel] = []
         self._cards: Dict[str, QueueCard] = {}
         self._msg_timer: Optional[str] = None
+        # The first cards at once, the rest in small steps so the window stays responsive
+        self._ordered_items: List[Any] = []
+        self._limit = FIRST_CARDS
+        self._fill_timer: Optional[str] = None
 
         self.grid_columnconfigure(0, weight=1)
         self.grid_rowconfigure(1, weight=1)
@@ -141,7 +148,21 @@ class QueuePanel(ctk.CTkFrame):
             except Exception:
                 pass
             self._msg_timer = None
+        self._cancel_fill()
         super().destroy()
+
+    def _cancel_fill(self) -> None:
+        if self._fill_timer is not None:
+            try:
+                self.after_cancel(self._fill_timer)
+            except Exception:
+                pass
+            self._fill_timer = None
+
+    def _fill_more(self) -> None:
+        self._fill_timer = None
+        self._limit += MORE_CARDS
+        self._render_cards()
 
     def get_cards(self) -> List[QueueCard]:
         """Return list of current cards in presentation order."""
@@ -158,9 +179,15 @@ class QueuePanel(ctk.CTkFrame):
         active, total = summarize(items)
         self.summary_label.configure(text=f"進行中 {active} · 共 {total}")
 
-        ordered_items = order_for_live_panel(items)
-        visible_items = ordered_items[:30]
-        overflow_count = max(0, len(ordered_items) - 30)
+        self._ordered_items = order_for_live_panel(items)
+        self._render_cards()
+
+    def _render_cards(self) -> None:
+        ordered_items = self._ordered_items
+        capped_items = ordered_items[:30]
+        visible_items = capped_items[: self._limit]
+        complete = len(visible_items) == len(capped_items)
+        overflow_count = max(0, len(ordered_items) - 30) if complete else 0
 
         current_models = [build_card_model(it) for it in visible_items]
         plan = plan_card_updates(self._last_models, current_models)
@@ -206,7 +233,9 @@ class QueuePanel(ctk.CTkFrame):
                 # overflow note out first; it is packed again below, at the bottom.
                 if self.overflow_label.winfo_manager():
                     self.overflow_label.pack_forget()
-                for card_id in new_order:
+                # Cards added at the end leave the others where they are
+                appended = new_order[: len(prev_order)] == prev_order
+                for card_id in new_order[len(prev_order) :] if appended else new_order:
                     card = self._cards.get(card_id)
                     if card:
                         card.pack_forget()
@@ -228,6 +257,10 @@ class QueuePanel(ctk.CTkFrame):
                 self.overflow_label.pack_forget()
 
         self._last_models = current_models
+        if complete:
+            self._cancel_fill()
+        elif self._fill_timer is None:
+            self._fill_timer = self.after(15, self._fill_more)
 
     def _show_status_message(self, text: str) -> None:
         if self._msg_timer is not None:

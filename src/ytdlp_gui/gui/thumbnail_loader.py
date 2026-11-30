@@ -128,6 +128,10 @@ class ThumbnailLoader:
                 except Exception:
                     break
 
+            # Wake the workers, which wait without a timeout
+            for _ in self._workers:
+                self._work_queue.put(None)
+
     def _ensure_started(self) -> None:
         if not self._started and not self._stopped:
             self._started = True
@@ -142,13 +146,10 @@ class ThumbnailLoader:
 
     def _worker_loop(self) -> None:
         while True:
-            try:
-                url = self._work_queue.get(timeout=0.2)
-            except queue.Empty:
-                with self._lock:
-                    if self._stopped:
-                        break
-                continue
+            # Waits without a timeout: an idle program does nothing at all
+            url = self._work_queue.get()
+            if url is None:
+                break
 
             with self._lock:
                 if self._stopped:

@@ -27,6 +27,7 @@ from ytdlp_gui.utils import shell_actions
 logger = logging.getLogger(__name__)
 
 POLL_MS = 250
+HIDDEN_POLL_MS = 1000
 
 # (column id, heading, logical width, anchor). The name column takes the remaining space.
 COLUMNS: Tuple[Tuple[str, str, int, str], ...] = (
@@ -113,6 +114,7 @@ class NormalizeView(ctk.CTkFrame):
         self._table_ready = True
 
         self.bind("<Configure>", self._on_configure, add="+")
+        self._shown = False
         self._poll_job = self.after(POLL_MS, self._poll)
         self._sync()
 
@@ -512,6 +514,14 @@ class NormalizeView(ctk.CTkFrame):
 
     # -- events ---------------------------------------------------------------------------
 
+    def set_shown(self, shown: bool) -> None:
+        """Called by the main window when the page is switched to or away from."""
+        self._shown = shown
+        if shown and self._poll_job:
+            # Not only after the slow interval of a hidden page
+            self.after_cancel(self._poll_job)
+            self._poll_job = self.after(1, self._poll)
+
     def on_show(self) -> None:
         """Called whenever the page becomes visible."""
         self._notice = ""
@@ -527,7 +537,7 @@ class NormalizeView(ctk.CTkFrame):
             logger.error("音量標準化頁更新失敗: %s", type(exc).__name__)
         finally:
             if not self._closed:
-                self._poll_job = self.after(POLL_MS, self._poll)
+                self._poll_job = self.after(POLL_MS if self._shown else HIDDEN_POLL_MS, self._poll)
 
     def _on_choose_folder(self) -> None:
         folder = self.ask_directory(

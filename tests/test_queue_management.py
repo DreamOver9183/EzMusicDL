@@ -320,6 +320,7 @@ def test_batch_downloads_stop_within_timeout_and_discards_queue(monkeypatch: pyt
 def test_batch_downloads_removed_item_not_resurrected(monkeypatch: pytest.MonkeyPatch, app_root: Path):
     sm = SettingsManager()
     dm = DownloadManager(sm)
+    dm.engine_gate = lambda: False  # only waiting items are looked up separately (M19)
     monkeypatch.setattr(ytdlp_wrapper, "download", lambda *args, **kwargs: 0)
 
     unblock_extract = threading.Event()
@@ -347,6 +348,7 @@ def test_batch_downloads_removed_item_not_resurrected(monkeypatch: pytest.Monkey
 def test_batch_downloads_info_fetch_preserves_custom_title(monkeypatch: pytest.MonkeyPatch, app_root: Path):
     sm = SettingsManager()
     dm = DownloadManager(sm)
+    dm.engine_gate = lambda: False  # only waiting items are looked up separately (M19)
     monkeypatch.setattr(ytdlp_wrapper, "download", lambda *args, **kwargs: 0)
 
     unblock_extract = threading.Event()

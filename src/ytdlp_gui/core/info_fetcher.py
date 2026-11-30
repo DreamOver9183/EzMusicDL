@@ -15,6 +15,25 @@ from . import ytdlp_wrapper
 from .cookie_manager import cookie_opts_to_cli
 
 
+def apply_info(item, info: dict) -> bool:
+    """Fill in what is still unknown about an item. Values that are already there are kept."""
+    updated = False
+    title = info.get("title")
+    if isinstance(title, str) and title and item.title in (item.url, "未命名歌曲"):
+        item.title = title
+        updated = True
+    thumbnail = info.get("thumbnail")
+    for field, value in (
+        ("uploader", info.get("uploader") or info.get("channel")),
+        ("thumbnail", thumbnail if isinstance(thumbnail, str) and thumbnail.startswith("http") else ""),
+        ("duration_str", ytdlp_wrapper.format_duration_text(info)),
+    ):
+        if isinstance(value, str) and value and not getattr(item, field):
+            setattr(item, field, value)
+            updated = True
+    return updated
+
+
 class InfoFetcher:
     """Bounded background video info fetcher with queue and daemon workers."""
 
@@ -57,6 +76,9 @@ class InfoFetcher:
                     self._queue.task_done()
                 except (queue.Empty, ValueError):
                     break
+            # Wake the workers, which wait without a timeout
+            for _ in self._workers:
+                self._queue.put(None)
 
     def _is_paused(self) -> bool:
         dm = self.download_manager
@@ -77,15 +99,12 @@ class InfoFetcher:
         while True:
             if self._shutdown:
                 break
-            if self._is_paused():
-                time.sleep(0.1)
-                continue
-            try:
-                item_id = self._queue.get(timeout=0.2)
-            except queue.Empty:
-                continue
-            except Exception:
+            # Waits without a timeout: an idle program does nothing at all
+            item_id = self._queue.get()
+            if item_id is None:
                 break
+            while self._is_paused() and not self._shutdown:
+                time.sleep(0.1)
 
             try:
                 if self._is_paused():
@@ -129,6 +148,9 @@ class InfoFetcher:
 
             if not item or item.status == DownloadStatus.CANCELLED:
                 return "cancelled"
+            if item.status != DownloadStatus.PENDING:
+                # The download reports the same information by itself
+                return "not-needed"
             url = item.url
 
         base_args = [
@@ -158,6 +180,8 @@ class InfoFetcher:
             if browser is None:
                 dm.cookie_manager.add_cookie_file_args(extra)
                 strategy = "無瀏覽器 Cookie / cookies.txt"
+            elif dm.is_browser_unusable(browser):
+                continue
             else:
                 cookie_opts = dm.cookie_manager.get_cookie_options(url, browser=browser)
                 if not cookie_opts:
@@ -194,6 +218,7 @@ class InfoFetcher:
                     diag.code,
                     raw_err,
                 )
+                dm.note_browser_failure(browser, raw_err)
                 if diag.code == "NET_SSL":
                     break
 

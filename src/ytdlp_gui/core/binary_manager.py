@@ -21,9 +21,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Dict, List, Optional
 
-import requests
 from packaging.version import InvalidVersion, Version
 
+from ytdlp_gui.utils.lazy import requests
 from ytdlp_gui.utils.paths import (
     get_bin_dir as _paths_get_bin_dir,
     get_data_dir,
@@ -51,6 +51,7 @@ ENGINE_FILES = ("yt-dlp.exe", "ffmpeg.exe", "ffprobe.exe", "deno.exe")
 _PARTIAL_FILES = (
     "yt-dlp.exe.tmp",
     "yt-dlp-pending.exe.tmp",
+    "yt-dlp_win.zip.tmp",
     "ffmpeg.zip",
     "ffmpeg.exe.tmp",
     "ffprobe.exe.tmp",
@@ -109,6 +110,13 @@ def prepend_bin_to_path() -> Path:
     if bin_str not in parts:
         os.environ["PATH"] = bin_str + (os.pathsep + current_path if current_path else "")
     return bin_dir
+
+
+def ytdlp_path() -> Path:
+    """The yt-dlp in use: the folder build when installed, otherwise the single file."""
+    from . import ytdlp_folder
+
+    return ytdlp_folder.exe_path() if ytdlp_folder.is_installed() else get_bin_dir() / "yt-dlp.exe"
 
 
 def get_ffmpeg_location() -> Optional[str]:
@@ -274,7 +282,7 @@ def _check_executable(
 def _validate_ytdlp(path: Path, cancel: Optional[threading.Event] = None) -> str:
     """Raise if a downloaded yt-dlp binary is truncated or cannot run; return version."""
     size = path.stat().st_size
-    if size < 1_000_000:
+    if size < (1_000_000 if path.parent == get_bin_dir() else 10_000):
         raise RuntimeError(f"{path.name} 檔案過小 ({size} bytes)")
     ver = _run_version_cmd(path, "--version", cancel)
     if not ver:
@@ -337,11 +345,21 @@ def pending_update_path() -> Path:
     return get_bin_dir() / YTDLP_PENDING_NAME
 
 
+def has_pending_update() -> bool:
+    from . import ytdlp_folder
+
+    return ytdlp_folder.has_pending() or pending_update_path().exists()
+
+
 def apply_pending_update(cancel: Optional[threading.Event] = None) -> bool:
     """
     Swap in a downloaded yt-dlp update. It is validated first and replaced only while no engine is
     running; otherwise it stays for a later attempt. The working engine is never left missing.
     """
+    from . import ytdlp_folder
+
+    if ytdlp_folder.has_pending() and ytdlp_folder.apply_pending(cancel):
+        return True
     pending = pending_update_path()
     if not pending.exists():
         return False
@@ -527,9 +545,10 @@ def check_versions(cancel: Optional[threading.Event] = None) -> Dict[str, Option
     found: Dict[str, Optional[str]] = {}
 
     def check(name: str) -> None:
-        path = bin_dir / name
+        path = ytdlp_path() if name == "yt-dlp.exe" else bin_dir / name
         try:
-            usable = path.stat().st_size >= 1_000_000
+            # The program file of the folder build is small; its libraries are beside it
+            usable = path.stat().st_size >= (1_000_000 if path.parent == bin_dir else 10_000)
         except OSError:
             usable = False
         flag = "-version" if name.startswith("ff") else "--version"
@@ -553,8 +572,31 @@ def install_ytdlp(
     Install or update yt-dlp from the first source that works. Returns "installed", "pending" (the
     engine is in use, the update waits) or None when every source failed.
     """
+    from . import ytdlp_folder
+
     target = bin_dir / "yt-dlp.exe"
-    for label, base_url in ytdlp_sources(stable_tag):
+    sources = ytdlp_sources(stable_tag)
+    progress = _progress_reporter(emit, "正在下載 yt-dlp", 32, 44)
+    try:
+        new_ver = ytdlp_folder.stage(sources[0][1], cancel, progress)
+        if ytdlp_folder.apply_pending(cancel):
+            emit(f"yt-dlp ({sources[0][0]} {new_ver}) 下載完成", 45)
+            return "installed"
+        if ytdlp_folder.has_pending() and ytdlp_path().exists():
+            emit("yt-dlp 更新檔已備妥，閒置時套用", 45)
+            return "pending"
+    except EngineCancelled:
+        raise
+    except Exception as e:
+        _check_cancelled(cancel)
+        logger.warning(
+            "下載 yt-dlp 資料夾版失敗，改用單一執行檔: %s: %s\n%s",
+            type(e).__name__,
+            error_for_log(e),
+            stack_for_log(e),
+        )
+
+    for label, base_url in sources:
         _check_cancelled(cancel)
         progress = _progress_reporter(emit, "正在下載 yt-dlp", 32, 44)
         try:
@@ -620,6 +662,9 @@ def run_environment_bootstrap(
 
     emit(1, s1, "正在檢查現有下載與轉檔元件...", 12)
     remove_partial_downloads()
+    from . import ytdlp_folder
+
+    ytdlp_folder.recover()
     apply_pending_update(cancel)
     current = check_versions(cancel)
 
@@ -704,7 +749,8 @@ def fill_report(report: BootstrapReport, versions: Dict[str, Optional[str]]) -> 
 def log_report(report: BootstrapReport, seconds: float) -> None:
     bin_dir = get_bin_dir()
     sizes = {
-        name: ((bin_dir / name).stat().st_size if (bin_dir / name).exists() else 0) for name in ENGINE_FILES
+        name: (path.stat().st_size if path.exists() else 0)
+        for name, path in ((n, ytdlp_path() if n == "yt-dlp.exe" else bin_dir / n) for n in ENGINE_FILES)
     }
     logger.info(
         "[BOOTSTRAP] 摘要: ok=%s | elapsed=%dms | ytdlp=%s (latest=%s, updated=%s, size=%sB) | "

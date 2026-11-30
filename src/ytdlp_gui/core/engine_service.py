@@ -19,9 +19,10 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
+from ytdlp_gui import __version__
 from ytdlp_gui.utils.paths import get_data_dir, get_logs_dir, is_dir_writable
 
-from . import binary_manager, process_tracker
+from . import binary_manager, process_tracker, ytdlp_folder
 from .binary_manager import ENGINE_FILES, BootstrapReport, EngineCancelled
 
 logger = logging.getLogger(__name__)
@@ -257,6 +258,7 @@ class EngineService:
 
     def _run_job(self, force_full: bool, cancel: threading.Event) -> None:
         binary_manager.remove_partial_downloads()
+        ytdlp_folder.recover()
         problem = self._find_folder_problem()
         state = self._load_state()
         if binary_manager.apply_pending_update(cancel):
@@ -266,6 +268,11 @@ class EngineService:
         if versions is None:
             versions = binary_manager.check_versions(cancel)
             binary_manager._check_cancelled(cancel)
+            if versions.get("yt-dlp.exe") is None and ytdlp_folder.is_installed():
+                # A damaged folder build must not hide a single file that works
+                if ytdlp_folder.discard_current():
+                    versions = binary_manager.check_versions(cancel)
+                    binary_manager._check_cancelled(cancel)
         report = self._report_from(versions)
         self._remember(report)
         if problem:
@@ -320,32 +327,41 @@ class EngineService:
             last = 0.0
         now = self._clock()
         # A clock that was set back must not postpone the check for years
-        if 0 <= now - last < UPDATE_INTERVAL_S:
+        # Installations with the single file get the faster folder build once, without waiting
+        if 0 <= now - last < UPDATE_INTERVAL_S and (ytdlp_folder.is_installed() or state.get("folder_tried")):
             return
         latest = binary_manager.fetch_latest_ytdlp_tag(timeout=6)
         binary_manager._check_cancelled(cancel)
         if not latest:
             return
         self._remember(report, latest=latest)
-        if not binary_manager._is_newer_version(latest, report.ytdlp_version):
+        newer = binary_manager._is_newer_version(latest, report.ytdlp_version)
+        if not newer and (ytdlp_folder.is_installed() or state.get("folder_tried")):
             return
-        logger.info("[ENGINE] 發現新版 yt-dlp %s，在背景下載", latest)
-        pending = binary_manager.pending_update_path()
-        for label, base_url in binary_manager.ytdlp_sources(latest)[:1]:
-            try:
-                binary_manager._download_ytdlp_to(base_url, pending, cancel=cancel)
-            except EngineCancelled:
-                raise
-            except Exception as e:
-                binary_manager._check_cancelled(cancel)
-                logger.warning(
-                    "背景下載 yt-dlp (%s) 失敗: %s: %s", label, type(e).__name__, binary_manager.error_for_log(e)
-                )
+        logger.info("[ENGINE] 在背景下載 yt-dlp %s", latest)
+        _, base_url = binary_manager.ytdlp_sources(latest)[0]
+        try:
+            ytdlp_folder.stage(base_url, cancel)
+            return
+        except EngineCancelled:
+            raise
+        except Exception as e:
+            binary_manager._check_cancelled(cancel)
+            logger.warning("背景下載 yt-dlp 資料夾版失敗: %s: %s", type(e).__name__, binary_manager.error_for_log(e))
+        self._remember(report, folder_tried=True)
+        if not newer or ytdlp_folder.is_installed():
+            return
+        try:
+            binary_manager._download_ytdlp_to(base_url, binary_manager.pending_update_path(), cancel=cancel)
+        except EngineCancelled:
+            raise
+        except Exception as e:
+            binary_manager._check_cancelled(cancel)
+            logger.warning("背景下載 yt-dlp 失敗: %s: %s", type(e).__name__, binary_manager.error_for_log(e))
 
     def _apply_pending_until_done(self) -> None:
         """A finished update waits here until no engine is running, then replaces yt-dlp."""
-        pending = binary_manager.pending_update_path()
-        while not self._stop.is_set() and pending.exists():
+        while not self._stop.is_set() and binary_manager.has_pending_update():
             with self._lock:
                 if self._rerun:
                     return
@@ -360,7 +376,7 @@ class EngineService:
                         report = self._report_from(versions)
                         self._remember(report)
                         self._publish(report)
-                if applied or not pending.exists():
+                if applied or not binary_manager.has_pending_update():
                     return
             self._wake.wait(APPLY_RETRY_S)
             self._wake.clear()
@@ -419,6 +435,8 @@ class EngineService:
             with open(self._state_file(), "r", encoding="utf-8") as f:
                 state = json.load(f)
             if isinstance(state, dict) and state.get("version") == STATE_VERSION:
+                if state.get("folder_tried") != __version__:
+                    state.pop("folder_tried", None)
                 return state
         except FileNotFoundError:
             pass
@@ -427,8 +445,13 @@ class EngineService:
         return {}
 
     @staticmethod
-    def _file_identity(name: str) -> Optional[Dict[str, int]]:
+    def _file_identity(name: str) -> Optional[Dict[str, Any]]:
         try:
+            if name == "yt-dlp.exe":
+                # A change from one build to the other, or of any library, is a change of the engine
+                st = os.stat(binary_manager.ytdlp_path())
+                folder = ytdlp_folder.fingerprint() if ytdlp_folder.is_installed() else ""
+                return {"size": st.st_size, "mtime_ns": st.st_mtime_ns, "folder": folder}
             st = os.stat(binary_manager.get_bin_dir() / name)
             return {"size": st.st_size, "mtime_ns": st.st_mtime_ns}
         except OSError:
@@ -453,7 +476,7 @@ class EngineService:
             versions[name] = version
         return versions
 
-    def _remember(self, report: BootstrapReport, latest: str = "") -> None:
+    def _remember(self, report: BootstrapReport, latest: str = "", folder_tried: bool = False) -> None:
         state = self._load_state()
         ffmpeg = f"ffmpeg version {report.ffmpeg_version}" if report.ffmpeg_version else "ok"
         versions = {
@@ -472,6 +495,9 @@ class EngineService:
             "last_update_check": state.get("last_update_check", 0),
             "engines": engines,
         }
+        # Until the next program version: an environment that blocks the folder build is asked only once
+        if folder_tried or state.get("folder_tried") == __version__:
+            new_state["folder_tried"] = __version__
         if latest:
             new_state["last_update_check"] = self._clock()
         if new_state == state:

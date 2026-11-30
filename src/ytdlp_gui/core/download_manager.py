@@ -15,6 +15,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Set
 
+from ytdlp_gui.utils.background_writer import BackgroundWriter
 from ytdlp_gui.utils.error_translations import analyze_error, is_local_cookie_error
 from ytdlp_gui.utils.logger import flush_logs
 
@@ -26,7 +27,7 @@ from .audio_formats import (
 )
 from .cookie_manager import CookieManager, cookie_opts_to_cli
 from .cookie_status import CookieStatusTracker
-from .info_fetcher import InfoFetcher
+from .info_fetcher import InfoFetcher, apply_info
 from .input_classifier import classify_youtube_input
 from .task_files import (
     clean_task_dir_keep_partial,
@@ -118,6 +119,9 @@ class DownloadManager:
         self._listener_lock = threading.Lock()
         self.queue_lock = threading.Lock()
         self._save_lock = threading.Lock()
+        # Browsers whose cookies could not be read on this computer. Names only, this session only.
+        self._unusable_browsers: Set[str] = set()
+        self._writer: Optional[BackgroundWriter] = None
         self._write_commit_lock = threading.Lock()
         self._cancel_events: Dict[str, threading.Event] = {}
         self._interrupted_task_ids: Set[str] = set()
@@ -160,6 +164,14 @@ class DownloadManager:
                 return
             self._started = True
         self._process_queue()
+
+    def is_browser_unusable(self, browser: Optional[str]) -> bool:
+        return browser in self._unusable_browsers
+
+    def note_browser_failure(self, browser: Optional[str], error) -> None:
+        """Remember a browser only when its cookies could not be read, not when YouTube refused them."""
+        if browser is not None and is_local_cookie_error(error):
+            self._unusable_browsers.add(browser)
 
     def on_engine_changed(self) -> None:
         """The engines became available or unavailable. Any thread."""
@@ -310,9 +322,17 @@ class DownloadManager:
         self._notify_queue_change()
         for item_id in added_ids:
             self._notify_listeners("added", item_id)
-            self.info_fetcher.submit(item_id)
         self._process_queue()
+        # Items that started at once get their title from the download itself
+        self._submit_info(added_ids)
         return added_ids
+
+    def _submit_info(self, item_ids: List[str]) -> None:
+        with self.queue_lock:
+            waiting = {i.id for i in self.download_queue if i.status == DownloadStatus.PENDING}
+        for item_id in item_ids:
+            if item_id in waiting:
+                self.info_fetcher.submit(item_id)
 
     def add_entries(
         self,
@@ -395,9 +415,8 @@ class DownloadManager:
         self._notify_queue_change()
         for item_id in added_ids:
             self._notify_listeners("added", item_id)
-        for item_id in blank_title_ids:
-            self.info_fetcher.submit(item_id)
         self._process_queue()
+        self._submit_info(blank_title_ids)
         return added_ids
 
     def get_queue(self) -> List[DownloadItem]:
@@ -520,6 +539,8 @@ class DownloadManager:
     def stop_all_downloads(self):
         self.info_fetcher.shutdown()
         self._stopping = True
+        if self._writer is not None:
+            self._writer.close()
         events_to_set = []
         active_task_dirs = []
         with self.queue_lock:
@@ -572,6 +593,7 @@ class DownloadManager:
             item.created_at = time.time()
             item.status = DownloadStatus.PENDING
             self._interrupted_task_ids.discard(item.id)
+            self._unusable_browsers.clear()  # the user may have fixed the reason
             self._started = True
 
         self.save_queue()
@@ -586,6 +608,7 @@ class DownloadManager:
         retried_ids = []
         now = time.time()
         with self.queue_lock:
+            self._unusable_browsers.clear()
             for item in self.download_queue:
                 if item.status == DownloadStatus.FAILED:
                     item.error_message = ""
@@ -847,8 +870,10 @@ class DownloadManager:
 
                 strategy = "無瀏覽器 Cookie / cookies.txt" if browser is None else f"browser={browser}"
                 if browser is not None:
-                    cookie_opts = self.cookie_manager.get_cookie_options(
-                        download_item.url, browser=browser
+                    cookie_opts = (
+                        {}
+                        if self.is_browser_unusable(browser)
+                        else self.cookie_manager.get_cookie_options(download_item.url, browser=browser)
                     )
                     if not cookie_opts:
                         msg = f"略過 {browser}（未安裝或未啟用 Cookie）"
@@ -891,8 +916,9 @@ class DownloadManager:
                     latest_payload: Dict = {}
 
                     def progress_callback(p):
-                        latest_payload.clear()
-                        latest_payload.update(p)
+                        if "info" not in p:
+                            latest_payload.clear()
+                            latest_payload.update(p)
                         self._on_subprocess_progress(p, download_item.id)
 
                     exit_code = ytdlp_wrapper.download(
@@ -1110,6 +1136,7 @@ class DownloadManager:
                         break
 
                     elapsed_ms = int((time.perf_counter() - attempt_started) * 1000)
+                    self.note_browser_failure(browser, e)
                     if primary_error is None:
                         primary_error = e
                     last_error = e
@@ -1273,9 +1300,22 @@ class DownloadManager:
                 self._notify_listeners("updated", download_item.id)
                 self._process_queue()
 
+    def _apply_download_info(self, info: dict, download_id: str) -> None:
+        with self.queue_lock:
+            item = next((i for i in self.download_queue if i.id == download_id), None)
+            changed = item is not None and item.status == DownloadStatus.DOWNLOADING and apply_info(item, info)
+        if changed:
+            self.save_queue()
+            self._notify_progress_change(download_id)
+            self._notify_listeners("updated", download_id)
+
     def _on_subprocess_progress(self, progress: dict, download_id: str):
         try:
             if self._stopping or process_tracker.tracker.shutting_down:
+                return
+
+            if "info" in progress:
+                self._apply_download_info(progress["info"], download_id)
                 return
 
             diag = None
@@ -1486,7 +1526,28 @@ class DownloadManager:
 
         return _WriteJsonResult("success")
 
+    def enable_background_saving(self) -> None:
+        """From now on the main thread does not wait for the queue file. Called by the main window."""
+        if self._writer is None:
+            self._writer = BackgroundWriter(self._save_queue_now, "queue-writer")
+
     def save_queue(self):
+        """
+        Write the queue file. Worker threads wait for it; the main thread hands it to the writer, so a
+        slow disk or a virus scan cannot freeze the window. While closing it is always written here.
+        """
+        writer = self._writer
+        if (
+            writer is not None
+            and not self._stopping
+            and threading.current_thread() is threading.main_thread()
+            and writer.request()
+        ):
+            return
+        self._save_queue_now()
+
+    def _save_queue_now(self):
+        # The snapshot is taken under _save_lock, so an older state can never replace a newer one
         try:
             self.queue_file.parent.mkdir(parents=True, exist_ok=True)
             with self._save_lock:

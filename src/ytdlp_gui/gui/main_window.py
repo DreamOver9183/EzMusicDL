@@ -25,6 +25,7 @@ from ytdlp_gui.gui.components.settings_view import SettingsView
 from ytdlp_gui.gui.components.sidebar_nav import SidebarNav
 from ytdlp_gui.gui.components.status_bar import StatusBar
 from ytdlp_gui.gui.icons import get_icon
+from ytdlp_gui.gui.main_thread_gc import MainThreadGC
 from ytdlp_gui.gui.normalize_controller import NormalizeController
 from ytdlp_gui.gui.settings_controller import SettingsController
 from ytdlp_gui.gui.theme import COLORS, RADIUS, apply_windows_titlebar, font
@@ -63,8 +64,12 @@ class YTDLPGUIApp:
         )
         self._shown_engine_report: Optional[binary_manager.BootstrapReport] = None
         ctk.set_appearance_mode("dark")
+        # The theme is fixed, so looking for a theme change 33 times a second is wasted work
+        ctk.AppearanceModeTracker.update_loop_interval = 5000
+        self.settings_manager.enable_background_saving()
 
         self.download_manager = DownloadManager(self.settings_manager)
+        self.download_manager.enable_background_saving()
         self.update_checker = UpdateChecker(self.settings_manager)
         self.thumbnail_loader = ThumbnailLoader(
             proxies_provider=self._get_proxies,
@@ -95,6 +100,7 @@ class YTDLPGUIApp:
         self.current_page = "parse"
 
         self.root = ctk.CTk()
+        self._gc = MainThreadGC(self.root)
         self.root.title("音樂下載工具")
         self.root.configure(fg_color=COLORS["bg_canvas"])
         self.root.protocol("WM_DELETE_WINDOW", self.on_closing)
@@ -319,6 +325,7 @@ class YTDLPGUIApp:
         }
 
         for page_k, page_widget in pages.items():
+            page_widget.set_shown(page_k == key)
             if page_k == key:
                 page_widget.grid(row=1, column=0, sticky="nsew")
             else:
@@ -580,11 +587,12 @@ class YTDLPGUIApp:
         self._shutdown_normalize()
         try:
             self.download_manager.stop_all_downloads()
-            self.settings_manager.save_settings()
+            self.settings_manager.finish_saving()
         except Exception as e:
             self.logger.warning("[UPDATE] 結束前儲存設定發生警告: %s", e)
         flush_logs()
         try:
+            self._gc.stop()
             self.root.quit()
             self.root.destroy()
         except Exception:
@@ -705,7 +713,8 @@ class YTDLPGUIApp:
             self._shutdown_normalize()
 
             self.download_manager.stop_all_downloads()
-            self.settings_manager.save_settings()
+            self.settings_manager.finish_saving()
+            self._gc.stop()
             self.root.destroy()
         except Exception as e:
             self.logger.error("關閉視窗時發生錯誤: %s", e)

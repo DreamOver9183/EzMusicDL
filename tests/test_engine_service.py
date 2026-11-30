@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from ytdlp_gui.core import binary_manager, engine_service, process_tracker
+from ytdlp_gui.core import binary_manager, engine_service, process_tracker, ytdlp_folder
 from ytdlp_gui.core.binary_manager import ENGINE_FILES, BootstrapReport, ChecksumError, EngineCancelled
 from ytdlp_gui.core.download_manager import DownloadManager, DownloadStatus
 from ytdlp_gui.core.engine_service import (
@@ -59,9 +59,14 @@ class FakeEngines:
         monkeypatch.setattr(binary_manager, "_run_version_cmd", self.run)
         monkeypatch.setattr(binary_manager, "fetch_latest_ytdlp_tag", self.fetch_latest)
         monkeypatch.setattr(binary_manager, "_resolve_latest_tag", lambda repo, **k: None)
+        # These tests are about the single file; the folder build has its own file of tests
+        monkeypatch.setattr(ytdlp_folder, "stage", self.no_folder_build)
         monkeypatch.setattr(binary_manager, "_download_ytdlp_to", self.download_ytdlp)
         monkeypatch.setattr(binary_manager, "_download_and_extract_ffmpeg", self.download_ffmpeg)
         monkeypatch.setattr(binary_manager, "_download_and_extract_deno", self.download_deno)
+
+    def no_folder_build(self, base_url, cancel=None, progress=None):
+        raise ChecksumError("not published")
 
     def put(self, *names, version="2026.01.01"):
         for name in names or ENGINE_FILES:

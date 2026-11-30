@@ -77,6 +77,13 @@ def _create_no_window_flag() -> int:
     return 0
 
 
+def _background_flags() -> int:
+    """Downloads (and FFmpeg, which inherits it) give way to whatever else the user is doing."""
+    if platform.system() == "Windows":
+        return subprocess.CREATE_NO_WINDOW | subprocess.BELOW_NORMAL_PRIORITY_CLASS
+    return 0
+
+
 def _subprocess_env() -> Dict[str, str]:
     """Return environment with portable bin/ prepended to PATH so ffmpeg & deno are found."""
     env = os.environ.copy()
@@ -91,7 +98,7 @@ def _subprocess_env() -> Dict[str, str]:
 
 def find_ytdlp() -> str:
     """yt-dlp in the portable bin/. A program of that name elsewhere on PATH is never used."""
-    return str(binary_manager.get_bin_dir() / "yt-dlp.exe")
+    return str(binary_manager.ytdlp_path())
 
 
 def _uses_system_store() -> bool:
@@ -816,6 +823,18 @@ def _parse_progress(line: str) -> Optional[dict]:
     return result
 
 
+_INFO_TEMPLATE = "before_dl:%(.{title,uploader,channel,thumbnail,duration})j"
+
+
+def _read_info(path: str) -> Optional[dict]:
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as f:
+            info = json.loads(f.readline(100_000))
+        return info if isinstance(info, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
 @_retry_with_system_store(lambda code: code == 0)
 def download(
     url: str,
@@ -831,6 +850,8 @@ def download(
     fd, path_file = tempfile.mkstemp(prefix="ezdl_path_", suffix=".txt")
     os.close(fd)
     escaped_path = path_file.replace("%", "%%")
+    fd, info_file = tempfile.mkstemp(prefix="ezdl_info_", suffix=".txt")
+    os.close(fd)
 
     cmd = [
         ytdlp_exe,
@@ -843,6 +864,8 @@ def download(
     ]
     cmd.extend(_ffmpeg_args())
     cmd.extend(["--print-to-file", "after_move:filepath", escaped_path])
+    # yt-dlp resolves the page anyway: take title and uploader from it instead of asking YouTube twice
+    cmd.extend(["--print-to-file", _INFO_TEMPLATE, info_file.replace("%", "%%")])
     if extra_args:
         cmd.extend(extra_args)
     cmd.append(url)
@@ -855,7 +878,7 @@ def download(
         _cmd_str(cmd),
     )
     started = time.perf_counter()
-    flags = _create_no_window_flag()
+    flags = _background_flags()
     stderr_lines: List[str] = []
     warning_lines: List[str] = []
     error_lines: List[str] = []
@@ -864,6 +887,7 @@ def download(
     logged_milestones = set()
     saw_thumbnail_added = False
     last_postprocessor = ""
+    info_sent = False
 
     proc = None
     try:
@@ -936,6 +960,12 @@ def download(
 
             if line.startswith("[download]") or "[download]" in line:
                 last_postprocessor = ""
+                if not info_sent:
+                    info = _read_info(info_file)
+                    if info:
+                        info_sent = True
+                        if progress_callback and not _is_cancelled():
+                            progress_callback({"info": info})
 
             dest_match = _DEST_RE.search(line)
             if dest_match:
@@ -1106,8 +1136,9 @@ def download(
         return -1
     finally:
         try:
-            if os.path.exists(path_file):
-                os.remove(path_file)
+            for temp in (path_file, info_file):
+                if os.path.exists(temp):
+                    os.remove(temp)
         except Exception:
             pass
         if proc is not None:

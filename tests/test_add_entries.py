@@ -109,6 +109,8 @@ def test_add_entries_blank_title_delegated_to_info_fetcher(manager):
         },
     ]
 
+    # Items that start at once get their title from the download (M19): keep these waiting
+    manager.engine_gate = lambda: False
     with patch.object(manager.info_fetcher, "submit") as mock_fetch:
         added_ids = manager.add_entries(entries)
         assert len(added_ids) == 3

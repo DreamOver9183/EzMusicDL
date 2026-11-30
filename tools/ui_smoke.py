@@ -2619,6 +2619,126 @@ def fake_normalize_analyze(path: Path, cancel_event: Any = None) -> Any:
     )
 
 
+def check_lazy_pages(app: Any, downloads: Any) -> Tuple[int, List[Tuple[str, str, str, str]]]:
+    """Hidden pages build nothing; shown pages fill up in steps, keep unchanged rows and show new data."""
+    from ytdlp_gui.core.download_manager import DownloadItem, DownloadStatus
+    from ytdlp_gui.gui.components import my_music_view, queue_panel, queue_view
+
+    checks = 0
+    failures: List[Tuple[str, str, str, str]] = []
+
+    def check(condition: bool, what: str, why: str) -> None:
+        nonlocal checks
+        checks += 1
+        if not condition:
+            failures.append(("分批建立", "lazy", what, why))
+
+    dm = app.download_manager
+    original = list(dm.download_queue)
+    music = app.library_view
+    extra = []
+    try:
+        app.show_page("parse")
+        _pump_events(app.root, 0.6)
+        many = [
+            DownloadItem(
+                id=f"lazy{i:04d}", url=f"https://www.youtube.com/watch?v=lazy{i:07d}", title=f"song {i}",
+                status=DownloadStatus.COMPLETED, output_path=str(downloads), audio_format="mp3_320",
+            )
+            for i in range(130)
+        ]
+        before = len(app.queue_view._cards)
+        with dm.queue_lock:
+            dm.download_queue[:] = many
+        app._on_bridge_events([("added", "lazy0000")])
+        panel = app.parse_view.queue_panel
+        check(len(panel._cards) == queue_panel.FIRST_CARDS, "panel_first", f"即時佇列一開始建立 {len(panel._cards)} 張")
+        check(len(app.queue_view._cards) == before, "queue_hidden", "隱藏的佇列頁建立了卡片")
+        check(not panel.overflow_label.winfo_manager(), "panel_note", "還沒建立完就顯示其餘項數")
+        _pump_events(app.root, 4.0)
+        check(len(panel._cards) == 30, "panel_all", f"即時佇列只建立 {len(panel._cards)} 張")
+        check("100" in panel.overflow_label.cget("text"), "panel_note", panel.overflow_label.cget("text"))
+
+        app.show_page("queue")
+        check(len(app.queue_view._cards) == queue_view.FIRST_CARDS, "queue_first", f"佇列頁一開始建立 {len(app.queue_view._cards)} 張")
+        app.root.after(300, app.root.quit)
+        app.root.mainloop()  # root.update() would not return before the last step
+        app.show_page("parse")
+        partial = len(app.queue_view._cards)
+        _pump_events(app.root, 0.6)
+        check(queue_view.FIRST_CARDS < partial < 100, "queue_partial", f"離開前建立 {partial} 張")
+        check(len(app.queue_view._cards) == partial, "queue_paused", "離開佇列頁後仍在建立卡片")
+        # Changes made while the page is hidden are there when it is shown
+        with dm.queue_lock:
+            dm.download_queue[0].title = "changed while hidden"
+            del dm.download_queue[1]
+        app._on_bridge_events([("updated", "lazy0000")])
+        app.show_page("queue")
+        end = time.time() + 20
+        while time.time() < end and app.queue_view._fill_timer is not None:
+            _pump_events(app.root, 0.2)
+        ids = [m.id for m in app.queue_view._last_models]
+        check(len(ids) == 100 and "lazy0001" not in ids, "queue_all", f"佇列頁顯示 {len(ids)} 張")
+        check(app.queue_view._last_models[0].title == "changed while hidden", "queue_fresh", "顯示到舊內容")
+        shown = [w for w in app.queue_view.queue_list.winfo_children() if w in list(app.queue_view._cards.values())]
+        order = sorted(shown, key=lambda w: w.winfo_y())
+        check(order == app.queue_view.get_cards(), "queue_order", f"卡片順序錯誤: {[(w.winfo_y(), w.winfo_ismapped()) for w in shown][:8]} {len(shown)}")
+        check("29" in app.queue_view.overflow_label.cget("text"), "queue_note", app.queue_view.overflow_label.cget("text"))
+        app.queue_view.set_filter("failed")
+        check(len(app.queue_view._cards) == 0, "queue_filter", "篩選後仍有卡片")
+        app.queue_view.set_filter("all")
+
+        app.show_page("parse")
+        for i in range(40):
+            p = downloads / f"lazy song {i:02d}.mp3"
+            p.write_bytes(b"x")
+            os.utime(p, (1600000000 + i, 1600000000 + i))
+            extra.append(p)
+        rows = len(music._row_widgets)
+        music.refresh_list()
+        _pump_events(app.root, 1.2)
+        check(len(music._row_widgets) == rows, "library_hidden", "隱藏的我的音樂建立了列")
+        check(app.sidebar._badges["library"].cget("text") == str(music.controller.total), "library_badge", "歌曲數量沒有更新")
+        app.show_page("library")
+        first = len(music._row_widgets)
+        check(first < music.controller.total, "library_first", f"我的音樂一次建立 {first} 列")
+        end = time.time() + 10
+        while time.time() < end and (music._batch_timer or len(music._row_widgets) < music.controller.total):
+            _pump_events(app.root, 0.2)
+        check(len(music._row_widgets) == music.controller.total, "library_all", f"{len(music._row_widgets)} / {music.controller.total}")
+        kept = {row._track.path: row for row in music._row_widgets}
+        new = downloads / "lazy newest.mp3"
+        new.write_bytes(b"x")
+        extra.append(new)
+        music.refresh_list()
+        end = time.time() + 5
+        while time.time() < end and new not in music._rows_by_path:
+            _pump_events(app.root, 0.2)
+        check(new in music._rows_by_path, "library_new", "新歌沒有出現")
+        check(all(music._rows_by_path.get(p) is row for p, row in kept.items()), "library_kept", "沒有變的列被重建")
+        by_y = sorted(music._row_widgets, key=lambda w: w.winfo_y())
+        check(by_y == music._row_widgets and by_y[0]._track.path == new, "library_order", "列的順序錯誤")
+        removed = extra.pop(0)
+        removed.unlink()
+        music.refresh_list()
+        end = time.time() + 5
+        while time.time() < end and removed in music._rows_by_path:
+            _pump_events(app.root, 0.2)
+        check(removed not in music._rows_by_path, "library_removed", "已刪除的歌還在清單")
+    finally:
+        with dm.queue_lock:
+            dm.download_queue[:] = original
+        for p in extra:
+            p.unlink()
+        app.show_page("queue")
+        _pump_events(app.root, 0.4)
+        app.show_page("library")
+        _pump_events(app.root, 1.0)
+        app.show_page("parse")
+        _pump_events(app.root, 0.4)
+    return checks, failures
+
+
 def check_engine_banner(app: Any, key: str) -> Tuple[int, List[Tuple[str, str, str, str]]]:
     """Every engine state on the parse page: banner inside the window, text fits, page still usable."""
     from ytdlp_gui.core import engine_service as es
@@ -4334,6 +4454,11 @@ def run_smoke_tests(
             dim_key = f"{target_w}x{target_h}"
             app.root.geometry(f"{target_w}x{target_h}")
             _pump_events(app.root, 0.6)
+
+            if (target_w, target_h) == test_dimensions[0]:
+                lazy_checks, lazy_failures = check_lazy_pages(app, fake_downloads)
+                total_checks += lazy_checks
+                failures.extend(lazy_failures)
 
             banner_checks, banner_failures = check_engine_banner(app, dim_key)
             total_checks += banner_checks

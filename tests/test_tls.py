@@ -188,9 +188,18 @@ def _manager_with_every_browser(monkeypatch):
 def test_untrusted_connection_does_not_read_browser_cookies(fake_ytdlp, monkeypatch):
     fake_ytdlp["mode"] = "cert"
     manager = _manager_with_every_browser(monkeypatch)
+    # First the lookup of a waiting item, then the download
+    manager.engine_gate = lambda: False
     [item_id] = manager.add_batch_downloads([URL])
     item = manager.get_download_item(item_id)
     try:
+        end = time.monotonic() + 30
+        while time.monotonic() < end and len(fake_ytdlp["calls"]()) < 2:
+            time.sleep(0.05)
+        time.sleep(0.3)
+        assert len(fake_ytdlp["calls"]()) == 2
+        manager.engine_gate = lambda: True
+        manager.on_engine_changed()
         end = time.monotonic() + 30
         while time.monotonic() < end and (item_id in manager.active_downloads or len(fake_ytdlp["calls"]()) < 4):
             time.sleep(0.05)

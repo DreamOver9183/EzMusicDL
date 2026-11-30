@@ -23,11 +23,11 @@ from typing import Callable, Dict, List, Optional, Tuple
 import zipfile
 
 from packaging.version import InvalidVersion, Version
-import requests
 
 from ytdlp_gui import __version__
 from ytdlp_gui.core import process_tracker
 from ytdlp_gui.utils.logger import flush_logs
+from ytdlp_gui.utils.lazy import requests
 from ytdlp_gui.utils.paths import get_app_root as _paths_get_app_root, get_logs_dir, is_dir_writable
 from ytdlp_gui.utils.redaction import error_for_log, redact_credentials, stack_for_log
 
