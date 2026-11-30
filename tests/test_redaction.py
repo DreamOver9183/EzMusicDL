@@ -83,10 +83,11 @@ def test_version_check_never_logs_a_malformed_proxy_password(
     password = _password()
     _set_env_proxy(monkeypatch, _ECHOING_PROXIES[shape].format(pw=password))
 
-    # Premise: the real library puts the password into its exception text
+    # Premise: the real library puts the password into its exception text.
+    # urllib3 2.8 (the version CI ships) names only the address for an invalid port.
     with pytest.raises(requests.RequestException) as raised:
         requests.get(binary_manager.YTDLP_LATEST_API, timeout=2)
-    assert password in str(raised.value)
+    assert password in str(raised.value) or shape == "bad-port"
 
     assert binary_manager.fetch_latest_ytdlp_tag(timeout=2) is None
     text = file_logging()
