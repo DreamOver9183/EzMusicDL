@@ -226,7 +226,7 @@ def test_an_engine_that_failed_is_never_trusted(fake, make_service):
 def test_unwritable_state_file_only_costs_the_next_check(fake, make_service, monkeypatch):
     fake.put()
     monkeypatch.setattr(
-        engine_service.os, "replace", lambda *a: (_ for _ in ()).throw(PermissionError("in use"))
+        engine_service, "replace_file", lambda *a: (_ for _ in ()).throw(PermissionError("in use"))
     )
     assert run(make_service()).phase == READY
     assert [p.name for p in paths.get_data_dir().iterdir() if "engine_state" in p.name] == []

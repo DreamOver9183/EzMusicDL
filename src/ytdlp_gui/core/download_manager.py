@@ -15,11 +15,12 @@ from enum import Enum
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Set
 
+from ytdlp_gui.utils.atomic_replace import replace_file
 from ytdlp_gui.utils.background_writer import BackgroundWriter
 from ytdlp_gui.utils.error_translations import analyze_error, is_local_cookie_error
 from ytdlp_gui.utils.logger import flush_logs
 
-from . import process_tracker, ytdlp_wrapper
+from . import auto_normalize, process_tracker, ytdlp_wrapper
 from .audio_formats import (
     COVER_ARGS,
     DEFAULT_AUDIO_FORMAT,
@@ -104,6 +105,10 @@ class DownloadItem:
     audio_quality_label: str = ""
     embed_thumbnail: bool = False
     status_note: str = ""
+    # Written to the queue file while the volume is being adjusted. Found set at the next start, the
+    # program was ended in the middle of it (antivirus): that song is not adjusted automatically again.
+    normalizing: bool = False
+    skip_normalize: bool = False
 
 
 class DownloadManager:
@@ -518,6 +523,7 @@ class DownloadManager:
             for item in self.download_queue:
                 if item.status == DownloadStatus.DOWNLOADING:
                     item.status = DownloadStatus.PENDING
+                    item.normalizing = False
                     item.stage = "preparing"
                     item.progress = 0.0
                     item.speed = ""
@@ -560,6 +566,7 @@ class DownloadManager:
         active_task_dirs = []
         with self.queue_lock:
             for item in self.download_queue:
+                item.normalizing = False  # an orderly exit is not an interruption
                 if item.status == DownloadStatus.DOWNLOADING:
                     self._interrupted_task_ids.add(item.id)
                     item.status = DownloadStatus.CANCELLED
@@ -1067,6 +1074,13 @@ class DownloadManager:
                                     download_item.stage = "cancelled"
                                 break
 
+                        # Still in the task folder: files the user already has are never touched
+                        try:
+                            volume_note = self._normalize_before_moving(download_item, target_file, cancel_event)
+                        except process_tracker.ProcessCancelled:
+                            is_cancelled = True
+                            break
+
                         # Move file outside lock
                         output_dir = Path(raw_output_dir)
                         final_dest = move_to_output(target_file, output_dir)
@@ -1107,7 +1121,12 @@ class DownloadManager:
                                 cover_degraded
                                 or (use_cover and latest_payload.get("cover_embedded") is False)
                             ):
-                                download_item.status_note = "封面未嵌入"
+                                notes = ["封面未嵌入"]
+                            else:
+                                notes = []
+                            if volume_note:
+                                notes.append(volume_note)
+                            download_item.status_note = "；".join(notes)
 
                             success = True
 
@@ -1328,6 +1347,29 @@ class DownloadManager:
             self._notify_progress_change(download_id)
             self._notify_listeners("updated", download_id)
 
+    def _normalize_before_moving(
+        self, item: DownloadItem, path: Path, cancel_event: threading.Event
+    ) -> str:
+        """Adjust the volume when the user turned that on. Returns a note for the user or ""."""
+        if not auto_normalize.is_enabled(self.settings_manager):
+            return ""
+        if item.skip_normalize:
+            return auto_normalize.NOTE_INTERRUPTED
+        with self.queue_lock:
+            if item.status != DownloadStatus.DOWNLOADING:
+                raise process_tracker.ProcessCancelled("no longer downloading")
+            item.stage = "normalizing"
+            item.normalizing = True
+        try:
+            # On disk before the first byte is changed
+            self._save_queue_now()
+            self._notify_progress_change(item.id)
+            self._notify_listeners("updated", item.id)
+            return auto_normalize.normalize_download(path, self.settings_manager, cancel_event)
+        finally:
+            with self.queue_lock:
+                item.normalizing = False
+
     def _on_subprocess_progress(self, progress: dict, download_id: str):
         try:
             if self._stopping or process_tracker.tracker.shutting_down:
@@ -1509,7 +1551,7 @@ class DownloadManager:
                     _cleanup()
                     return
                 try:
-                    os.replace(temp_file, path)
+                    replace_file(temp_file, path)
                     success[0] = True
                 except Exception as e:
                     write_error[0] = e
@@ -1643,6 +1685,8 @@ class DownloadManager:
                 except ValueError:
                     status = DownloadStatus.PENDING
                 item_dict["status"] = status
+                if item_dict.pop("normalizing", False):
+                    item_dict["skip_normalize"] = True
                 download_item = DownloadItem(**item_dict)
 
                 if not download_item.audio_format:

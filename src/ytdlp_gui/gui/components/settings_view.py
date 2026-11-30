@@ -13,6 +13,7 @@ import webbrowser
 import customtkinter as ctk
 
 from ytdlp_gui import __version__
+from ytdlp_gui.core import auto_normalize
 from ytdlp_gui.gui.components.status_bar import describe_cookie_status
 from ytdlp_gui.gui.icons import get_icon
 from ytdlp_gui.gui.theme import COLORS, font, mono_font
@@ -20,6 +21,11 @@ from ytdlp_gui.utils import shell_actions
 from ytdlp_gui.utils.paths import get_logs_dir
 
 logger = logging.getLogger(__name__)
+
+AUTO_NORMALIZE_NOTE = (
+    "只調整新下載的 MP3 與 OPUS，不重新編碼，之後可在「音量標準化」頁還原；目標音量也在那一頁設定。"
+    "部分防毒軟體（例如 PC-cillin）可能在調整途中關閉程式，請先把 EasyMusicDL.exe 加入信任的程式。"
+)
 
 
 class SettingsView(ctk.CTkScrollableFrame):
@@ -221,6 +227,33 @@ class SettingsView(ctk.CTkScrollableFrame):
             self.cover_switch.deselect()
         self.cover_switch.pack(anchor="w", pady=(0, 4))
 
+        # Automatic volume normalization (off unless the user turns it on)
+        self.auto_normalize_switch = ctk.CTkSwitch(
+            inner,
+            text="下載完成後自動標準化音量",
+            font=font(14),
+            height=38,
+            text_color=COLORS["text_primary"],
+            fg_color=COLORS["bg_input"],
+            progress_color=COLORS["brand_fill"],
+            button_color=COLORS["text_primary"],
+            button_hover_color=COLORS["text_secondary"],
+            command=self._on_auto_normalize_toggled,
+        )
+        if auto_normalize.AVAILABLE:
+            self.auto_normalize_switch.pack(anchor="w", pady=(0, 0))
+        self.auto_normalize_note = ctk.CTkLabel(
+            inner,
+            text=AUTO_NORMALIZE_NOTE,
+            font=font(13),
+            text_color=COLORS["text_secondary"],
+            anchor="w",
+            justify="left",
+            wraplength=560,
+        )
+        if auto_normalize.AVAILABLE:
+            self.auto_normalize_note.pack(anchor="w", pady=(0, 4))
+
         self._refresh_preferences_ui()
 
     def _on_concurrent_clicked(self, val: int) -> None:
@@ -234,6 +267,9 @@ class SettingsView(ctk.CTkScrollableFrame):
     def _on_cover_switch_toggled(self) -> None:
         val = bool(self.cover_switch.get())
         self.controller.set_embed_cover(val)
+
+    def _on_auto_normalize_toggled(self) -> None:
+        self.controller.set_auto_normalize(bool(self.auto_normalize_switch.get()))
 
     def _refresh_preferences_ui(self) -> None:
         current_c = self.controller.get_concurrent()
@@ -279,6 +315,11 @@ class SettingsView(ctk.CTkScrollableFrame):
             self.cover_switch.select()
         else:
             self.cover_switch.deselect()
+
+        if self.controller.get_auto_normalize():
+            self.auto_normalize_switch.select()
+        else:
+            self.auto_normalize_switch.deselect()
 
     # -----------------------------------------------------------------------
     # Card 2: 應用程式更新
@@ -1058,6 +1099,7 @@ class SettingsView(ctk.CTkScrollableFrame):
             "format_btn_m4a": self.format_btn_m4a,
             "format_btn_opus": self.format_btn_opus,
             "cover_switch": self.cover_switch,
+            **({"auto_normalize_switch": self.auto_normalize_switch} if auto_normalize.AVAILABLE else {}),
             "update_card": self.update_card,
             "version_lbl": self.version_lbl,
             "check_app_update_btn": self.check_app_update_btn,

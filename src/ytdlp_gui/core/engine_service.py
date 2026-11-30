@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
 from ytdlp_gui import __version__
+from ytdlp_gui.utils.atomic_replace import replace_file
 from ytdlp_gui.utils.paths import get_data_dir, get_logs_dir, is_dir_writable
 
 from . import binary_manager, process_tracker, ytdlp_folder
@@ -552,7 +553,7 @@ class EngineService:
         try:
             with open(temp, "x", encoding="utf-8") as f:
                 json.dump(new_state, f, ensure_ascii=False, indent=1)
-            os.replace(temp, target)
+            replace_file(temp, target)
         except OSError as e:
             # Only costs a full check at the next start
             logger.info("引擎狀態檔無法寫入: %s", type(e).__name__)

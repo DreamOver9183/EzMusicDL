@@ -19,6 +19,7 @@ _STATUS_COLORS: Dict[str, str] = {
     "downloading": "status_downloading",
     "converting": "status_converting",
     "embedding_cover": "status_converting",
+    "normalizing": "status_converting",
     "completed": "status_success",
     "failed": "danger_text",
     "cancelled": "text_muted",
@@ -212,7 +213,7 @@ class QueueCard(ctk.CTkFrame):
             progress_color=COLORS["status_downloading"],
         )
         self.progress_bar.set(model.progress)
-        if model.status_key in ("waiting", "downloading", "converting", "embedding_cover"):
+        if model.status_key in ("waiting", "downloading", "converting", "embedding_cover", "normalizing"):
             self.progress_bar.grid(row=2, column=1, sticky="ew", padx=(0, 8), pady=(4, 8))
 
         # -------------------------------------------------------------------
@@ -501,7 +502,7 @@ class QueueCard(ctk.CTkFrame):
             )
 
         # Progress bar & Action frame sticky
-        if new_model.status_key in ("waiting", "downloading", "converting", "embedding_cover"):
+        if new_model.status_key in ("waiting", "downloading", "converting", "embedding_cover", "normalizing"):
             self.progress_bar.set(new_model.progress)
             if not self.progress_bar.winfo_manager():
                 self.progress_bar.grid(row=2, column=1, sticky="ew", padx=(0, 8), pady=(4, 8))

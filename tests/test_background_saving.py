@@ -180,6 +180,31 @@ def test_failed_write_keeps_the_last_good_file(manager, monkeypatch):
     assert _saved(manager) == [URL]
 
 
+def test_file_that_is_being_read_for_a_moment_is_replaced(manager):
+    manager.add_batch_downloads([URL])
+    with open(manager.queue_file, "rb"):
+        # Without closing it the replacement is refused; another thread closes the program's view of it
+        handle = open(manager.queue_file, "rb")
+        threading.Timer(0.3, handle.close).start()
+    manager.add_batch_downloads(["https://www.youtube.com/watch?v=bbbbbbbbbbb"])
+    assert _saved(manager) == [URL, "https://www.youtube.com/watch?v=bbbbbbbbbbb"]
+
+
+def test_replace_gives_up_after_a_while(tmp_path, monkeypatch):
+    from ytdlp_gui.utils import atomic_replace
+
+    monkeypatch.setattr(atomic_replace, "DELAY_S", 0)
+    source, target = tmp_path / "a", tmp_path / "b"
+    source.write_bytes(b"new")
+    target.write_bytes(b"old")
+    with open(target, "rb"):
+        with pytest.raises(PermissionError):
+            atomic_replace.replace_file(source, target)
+    assert target.read_bytes() == b"old" and source.exists()
+    with pytest.raises(FileNotFoundError):
+        atomic_replace.replace_file(tmp_path / "missing", target)
+
+
 # ---- settings file ------------------------------------------------------------------------------------
 
 
@@ -191,7 +216,7 @@ def test_interrupted_settings_write_keeps_the_old_file(monkeypatch):
     s = SettingsManager()
     s.set("default_audio_format", "m4a")
     s.save_settings()
-    monkeypatch.setattr(sm.os, "replace", lambda *a: (_ for _ in ()).throw(PermissionError("x")))
+    monkeypatch.setattr(sm, "replace_file", lambda *a: (_ for _ in ()).throw(PermissionError("x")))
     s.set("default_audio_format", "opus")
     s.save_settings()
     assert _settings(s)["default_audio_format"] == "m4a"

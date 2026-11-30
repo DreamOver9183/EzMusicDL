@@ -263,7 +263,7 @@ def test_find_completed_returns_only_completed_downloads_newest_first(history, m
     history.add_download(item(record_id="3"))
     history.add_download(item("bbbbbbbbbbb", record_id="4"))
     assert [r.id for r in history.find_completed(["aaaaaaaaaaa", "", "zzzzzzzzzzz"])] == ["3", "1"]
-    many = [f"v{i:010d}" for i in range(1200)] + ["bbbbbbbbbbb"]
+    many = [f"a{i:010d}" for i in range(1200)] + ["bbbbbbbbbbb"]  # sorts last, in the third part
     assert [r.id for r in history.find_completed(many)] == ["4"]
 
 
@@ -603,6 +603,9 @@ def test_outdated_results_are_dropped():
 
 def test_remove_and_clear_report_their_result_and_reload():
     controller, history = page(2)
+    controller.refresh()
+    controller.poll()
+    assert controller.total == 2
     controller.remove("1")
     assert history.deleted == ["1"]
     controller.poll()

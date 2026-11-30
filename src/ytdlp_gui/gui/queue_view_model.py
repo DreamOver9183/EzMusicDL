@@ -80,6 +80,9 @@ def build_card_model(item: Any) -> CardModel:
         elif stage in ("embedding_cover", "embedding_thumbnail", "embed_thumbnail", "embed_cover"):
             status_key = "embedding_cover"
             status_text = "寫入封面"
+        elif stage == "normalizing":
+            status_key = "normalizing"
+            status_text = "調整音量"
         else:
             status_key = "downloading"
             status_text = "下載中"
@@ -200,7 +203,7 @@ def _get_item_status(item: Any) -> str:
     if status_key is not None:
         if status_key in ("waiting", "pending"):
             return "pending"
-        elif status_key in ("downloading", "converting", "embedding_cover"):
+        elif status_key in ("downloading", "converting", "embedding_cover", "normalizing"):
             return "downloading"
         return str(status_key)
     return ""

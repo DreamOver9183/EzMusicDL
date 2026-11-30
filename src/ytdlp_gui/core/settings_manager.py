@@ -12,6 +12,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Dict, Optional
 
+from ytdlp_gui.utils.atomic_replace import replace_file
 from ytdlp_gui.utils.background_writer import BackgroundWriter
 from ytdlp_gui.utils.paths import get_data_dir, get_default_downloads_dir
 from ytdlp_gui.utils.redaction import register_proxy
@@ -33,7 +34,7 @@ def _write_json_with_timeout(path: Path, data: Dict[str, Any], timeout: float = 
             # A write that comes too late must not replace newer settings
             with commit_lock:
                 if not abandoned[0]:
-                    os.replace(temp, path)
+                    replace_file(temp, path)
                     result[0] = True
         except Exception:
             pass

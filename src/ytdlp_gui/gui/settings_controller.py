@@ -171,6 +171,15 @@ class SettingsController:
         self.settings_manager.save_settings()
         return b_val
 
+    def get_auto_normalize(self) -> bool:
+        return self.settings_manager.get("auto_normalize", False) is True
+
+    def set_auto_normalize(self, val: bool) -> bool:
+        b_val = bool(val)
+        self.settings_manager.set("auto_normalize", b_val)
+        self.settings_manager.save_settings()
+        return b_val
+
     # -----------------------------------------------------------------------
     # Engine Status
     # -----------------------------------------------------------------------
