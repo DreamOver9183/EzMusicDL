@@ -250,6 +250,9 @@ def _replace_content(
         # The temporary name can be longer than a short song name
         raise GainError(MSG_NOT_FOUND if created or not path.exists() else MSG_PATH_TOO_LONG)
     except OSError as exc:
+        # With long paths enabled in Windows a name that is too long is an invalid argument instead
+        if not created and exc.errno == errno.EINVAL and path.exists():
+            raise GainError(MSG_PATH_TOO_LONG)
         raise _os_error(exc, MSG_WRITE)
     finally:
         if created:

@@ -383,8 +383,25 @@ def test_too_long_path_has_its_own_message(song, monkeypatch):
     analysis = vn.analyze_file(path, measure=_measure())
     # Windows answers "not found" for the temporary name although the song exists
     monkeypatch.setattr(vn, "_TEMP_PREFIX", "x" * 300)
-    with pytest.raises(FileNotFoundError):
+    # (with long paths enabled in Windows, as on the CI machines, it is an invalid argument)
+    with pytest.raises(OSError):
         open(path.with_name("x" * 300), "xb")
+    with pytest.raises(GainError, match=vn.MSG_PATH_TOO_LONG):
+        vn.apply_gain(analysis, -4)
+    assert path.read_bytes() == data
+
+
+@pytest.mark.parametrize("error", [FileNotFoundError(2, "x"), OSError(22, "x")])
+def test_both_windows_answers_to_a_too_long_name(song, monkeypatch, error):
+    path, data = song
+    analysis = vn.analyze_file(path, measure=_measure())
+
+    def fake_open(target, mode="r", *args, **kwargs):
+        if mode == "xb":
+            raise error
+        return open(target, mode, *args, **kwargs)
+
+    monkeypatch.setattr(vn, "open", fake_open, raising=False)
     with pytest.raises(GainError, match=vn.MSG_PATH_TOO_LONG):
         vn.apply_gain(analysis, -4)
     assert path.read_bytes() == data
