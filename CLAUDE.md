@@ -86,7 +86,7 @@
 
 - Commit：`type(scope): 摘要`（英文）；內文說明原因。
 - 暗黑工作台改版期間（M4 起）：不開 PR。每個里程碑在 `rgs/<task>` worktree 實作，驗收合格後直接 fast-forward 推送到 `main`；只含文件的更新也直接提交到 `main`。合格條件見 `docs/rgs/design.md` 決策 D-11。絕不 force push。
-- CI（`.github/workflows/build.yml`）只在推送 `v*` tag 時執行，建立的是**草稿** Release；下載產物驗證、填入發佈說明後由人工公開。`release.ps1` 會以當天日期建立 tag 並推送 `main`，未經使用者同意不得執行。
+- CI（`.github/workflows/build.yml`）：推送 `main`（只改文件除外）時只跑測試；推送 `v*` tag 時先跑測試，通過才打包並建立**草稿** Release。CI 使用 `requirements-build.txt` 的固定版本，升級要刻意修改並驗證打包；下載產物驗證、填入發佈說明後由人工公開。`release.ps1` 會以當天日期建立 tag 並推送 `main`，未經使用者同意不得執行。
 - 刪除或修改公開 Release 須另外取得使用者同意。
 - 所有 `gh` 指令帶 `--repo DreamOver9183/EzMusicDL`；執行會呼叫 `gh` 的 `rgs` 腳本時設定環境變數 `GH_REPO=DreamOver9183/EzMusicDL`。不得對 `upstream`（原作者專案）做任何寫入。
 - 推送程式變更前，獨立唯讀審查要完成且沒有未解決的 blocker／major。

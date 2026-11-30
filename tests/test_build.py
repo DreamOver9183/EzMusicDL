@@ -4,6 +4,7 @@ Tests for build script, PyInstaller packaging configuration, and clean_build saf
 All file operations strictly isolated within tmp_path.
 """
 
+import re
 import fnmatch
 import importlib.util
 import os
@@ -526,3 +527,43 @@ def test_ci_creates_a_draft_release():
                (item.lstrip("- ") for item in settings)) == 1
     assert "draft: true" in settings
     assert not any(line.startswith("generate_release_notes:") for line in settings)
+
+
+def _workflow_jobs():
+    workflow = Path(__file__).resolve().parent.parent / ".github" / "workflows" / "build.yml"
+    head, jobs = workflow.read_text(encoding="utf-8").split("\njobs:\n")
+    blocks = {}
+    for line in jobs.splitlines():
+        if line.startswith("  ") and not line.startswith("   ") and line.rstrip().endswith(":"):
+            name = line.strip()[:-1]
+            blocks[name] = []
+        elif line.strip():
+            blocks[name].append(line.strip())
+    return head, blocks
+
+
+def test_package_and_release_wait_for_the_tests():
+    head, jobs = _workflow_jobs()
+    assert set(jobs) == {"test", "build", "release"}
+    assert any("pytest tests" in line for line in jobs["test"])
+    assert not any(line.startswith(("if:", "continue-on-error")) for line in jobs["test"])
+    tag_only = "if: startsWith(github.ref, 'refs/tags/v')"
+    assert "needs: test" in jobs["build"] and tag_only in jobs["build"]
+    assert "needs: build" in jobs["release"] and tag_only in jobs["release"]
+    # Only the release job may write to the repository
+    assert "contents: read" in head and "contents: write" not in head
+    assert "contents: write" in jobs["release"] and "contents: write" not in jobs["build"] + jobs["test"]
+
+
+def test_ci_versions_are_pinned_and_cover_the_requirements():
+    root = Path(__file__).resolve().parent.parent
+    lines = [l.strip() for l in (root / "requirements-build.txt").read_text(encoding="utf-8").splitlines()]
+    pins = [l for l in lines if l and not l.startswith("#")]
+    assert pins and all(re.fullmatch(r"[A-Za-z0-9._-]+==[0-9][A-Za-z0-9.]*", l) for l in pins), pins
+    names = {l.split("==")[0].lower() for l in pins}
+    required = re.findall(r"^([A-Za-z0-9._-]+)>=", (root / "requirements.txt").read_text(encoding="utf-8"), re.M)
+    assert required and {r.lower() for r in required} <= names
+    _, jobs = _workflow_jobs()
+    for job in ("test", "build"):
+        installs = [line for line in jobs[job] if "pip install" in line]
+        assert installs == ["python -m pip install -r requirements-build.txt"]
