@@ -28,9 +28,9 @@
 
 ## 安裝
 
-1. 從 [Releases](../../releases) 下載最新的 `.exe`，僅支援 Windows 10/11
-2. 執行。程式沒有簽章，SmartScreen 可能會跳出提示：點「其他資訊」，再點「仍要執行」
-3. 第一次啟動會自動下載 yt-dlp 與 ffmpeg，請稍候
+1. 從 [Releases](../../releases) 下載最新版的 `EasyMusicDL-v<版本>-win64-portable.zip`（免安裝版，僅支援 Windows 10/11）。同名的 `.sha256` 檔可用來核對下載內容
+2. 把整個資料夾解壓縮到可寫入的位置，執行裡面的 `EasyMusicDL.exe`。程式沒有簽章，SmartScreen 可能會跳出提示：點「其他資訊」，再點「仍要執行」
+3. 第一次啟動會自動下載 yt-dlp、FFmpeg 與 Deno，需要網路連線，請稍候
 
 ### 從原始碼執行
 
@@ -41,7 +41,7 @@ pip install -r requirements.txt
 python main.py
 ```
 
-打包成 exe：`pip install pyinstaller`，然後執行 `python build.py`。
+打包免安裝版：`pip install pyinstaller`，然後執行 `python build.py --zip`。
 
 ### 執行測試
 
