@@ -60,6 +60,7 @@ def get_hidden_imports() -> List[str]:
         "requests",
         "ytdlp_gui",
         "ytdlp_gui.main",
+        "ytdlp_gui.selfcheck",
         "ytdlp_gui.core",
         "ytdlp_gui.core.audio_formats",
         "ytdlp_gui.core.binary_manager",

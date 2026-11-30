@@ -79,6 +79,7 @@
 | 安裝測試工具 | `pip install pytest`（列在 `pyproject.toml` 的 `dev` 相依） |
 | 從原始碼啟動 | `python main.py`（會連網檢查引擎，並在 repo 根目錄寫入 `data/`、`logs/`） |
 | 版面檢查 | `python tools/ui_smoke.py [--screenshots <資料夾>] [--scale 1.0\|1.25\|1.5]`：需已登入的互動桌面；自行隔離到暫存目錄、不連網。`--scale` 只模擬縮放，不改系統設定。改介面後要跑 |
+| 打包版畫面自我檢查 | `EasyMusicDL.exe --ui-selfcheck report.json`：需互動桌面；報告檔必須不存在；結束碼 0 才算通過 |
 | 打包 | `python build.py --zip`。清理只刪 `build/`、`dist/EasyMusicDL/`、本版本 zip 與 sha256、`EasyMusicDL.spec`；`dist/EasyMusicDL/` 內若有使用過的資料會一起刪除。驗收打包仍在 repo 以外的複本做 |
 
 ## 慣例
@@ -170,7 +171,7 @@
 - `yyyy.MM.dd` 可能得到民國年版本號 → .NET 日期格式跟著系統曆法 → 版本號用 `InvariantCulture`。
 - 打包會刪掉 `dist/` 內其他檔案 → 舊版 `clean_build()` 刪除整個 `dist/` → 現在只刪本次產物；新增清理目標時保留這個限制，遇到 junction 或符號連結不跟進。
 - 打包 zip 可能收進使用者資料 → 比對資料夾名稱沒轉小寫，`Data/`、`Bin/` 繞過排除；`rglob` 會走進 junction → 比對前轉小寫，走訪時略過連結。
-- 要操作**已打包好**的程式畫面（例如 CI 草稿） → 打包版的 `sys.path` 最前面是執行檔旁的 `src/` → 在沙盒副本的執行檔旁放 `src/darkdetect/` 替代模組，從主執行緒操作，不必重新打包；沙盒要預設 `output_directory` 與 `cookies_enabled=false`，並把代理指向不存在的位址。
+- 打包版會執行放在執行檔旁的 Python 檔（實測） → `setup_paths` 把 `src/` 或執行檔資料夾排到 `sys.path` 最前面，PyInstaller 依 `sys.path` 順序找模組 → 打包版不加任何模組路徑；驗收畫面用 `EasyMusicDL.exe --ui-selfcheck <新的報告檔>`（隔離資料夾、不連網、不啟動行程）。需要操作更多功能時，在複本加入驗收程式另外打包，並比對模組與 CI 版相同。
 - 打包版無法用 `PostMessage` 點擊驗證 → Tk 依實際游標位置分派滑鼠事件 → 切頁用暫存複本的自動切頁入口另外打包驗證，不移動使用者的滑鼠。
 - 啟動打包版做驗收會連網檢查並可能下載引擎 → 啟動流程會查最新版本 → 放入本機引擎複本，並把該行程的代理環境變數指向不存在的位址。
 - 改了設定預設值，既有使用者沒有變化 → 第一次啟動就把全部預設值寫進 `settings.json` → 需要改既有行為時要明確處理舊值。

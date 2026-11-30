@@ -6,13 +6,26 @@ import sys
 import uuid
 import ctypes
 from pathlib import Path
+from typing import Optional
 
 
 _FOLDERID_DOWNLOADS = "{374DE290-123F-4565-9164-39C4925E467B}"
 
 
+# Set only by the window self-check, before anything else runs
+_isolated_root: Optional[Path] = None
+
+
+def set_isolated_root(root: Path) -> None:
+    """Redirect every writable folder, including the default download folder, below `root`."""
+    global _isolated_root
+    _isolated_root = Path(root).resolve()
+
+
 def get_app_root() -> Path:
     """Return the portable root directory beside the executable or repo root."""
+    if _isolated_root is not None:
+        return _isolated_root
     if getattr(sys, "frozen", False):
         return Path(sys.executable).resolve().parent
     return Path(__file__).resolve().parents[3]
@@ -57,6 +70,11 @@ def get_logs_dir() -> Path:
 
 def get_default_downloads_dir() -> Path:
     """Return the system default Downloads folder (Windows KnownFolder with fallback)."""
+    if _isolated_root is not None:
+        isolated = _isolated_root / "downloads"
+        isolated.mkdir(parents=True, exist_ok=True)
+        return isolated
+
     downloads_path = None
     if os.name == "nt":
         try:

@@ -17,15 +17,14 @@ STARTUP_TIMEOUT_S = 20
 def setup_paths():
     """Configure module search path and prepend portable bin/ to PATH."""
     if getattr(sys, "frozen", False):
+        # The package is complete. Never add a folder next to the executable: any Python file
+        # placed there would run with the rights (and antivirus trust) of this program.
         app_path = Path(sys.executable).resolve().parent
     else:
         app_path = Path(__file__).resolve().parent
-
-    src_path = app_path / "src"
-    if src_path.exists() and str(src_path) not in sys.path:
-        sys.path.insert(0, str(src_path))
-    elif str(app_path) not in sys.path:
-        sys.path.insert(0, str(app_path))
+        src_path = app_path / "src"
+        if src_path.exists() and str(src_path) not in sys.path:
+            sys.path.insert(0, str(src_path))
 
     bin_path = app_path / "bin"
     if bin_path.exists():
@@ -72,6 +71,11 @@ def main():
     """Start the application with automatic 3-stage environment check -> download -> verify."""
     if "--self-update-test" in sys.argv:
         sys.exit(run_self_update_test())
+    if "--ui-selfcheck" in sys.argv:
+        from ytdlp_gui.selfcheck import run_ui_selfcheck
+
+        index = sys.argv.index("--ui-selfcheck")
+        sys.exit(run_ui_selfcheck(sys.argv[index + 1]) if len(sys.argv) > index + 1 else 2)
     try:
         get_log_manager()
         log_startup_environment()
