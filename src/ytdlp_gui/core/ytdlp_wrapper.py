@@ -90,11 +90,8 @@ def _subprocess_env() -> Dict[str, str]:
 
 
 def find_ytdlp() -> str:
-    """Locate yt-dlp executable in portable bin/ first, then PATH."""
-    bin_exe = binary_manager.get_bin_dir() / "yt-dlp.exe"
-    if bin_exe.exists():
-        return str(bin_exe)
-    return "yt-dlp"
+    """yt-dlp in the portable bin/. A program of that name elsewhere on PATH is never used."""
+    return str(binary_manager.get_bin_dir() / "yt-dlp.exe")
 
 
 def _uses_system_store() -> bool:
@@ -113,6 +110,19 @@ def _will_retry_with_system_store(message: str) -> bool:
     return bool(_CERT_ERROR_RE.search(message or "")) and not _uses_system_store()
 
 
+# Windows could not start the program, or its own loader reports a damaged file. Messages of a
+# running yt-dlp begin with "ERROR:" and must not match.
+_BROKEN_ENGINE_RE = re.compile(
+    r"\[WinError (2|3|5|193|216|225|1392|4551)\]|\[PYI-\d+:ERROR\]|.{0,80}PyInstaller.{0,40}archive",
+    re.IGNORECASE,
+)
+
+
+def _report_broken_engine(message: str) -> None:
+    if _BROKEN_ENGINE_RE.match(message or "") and binary_manager.on_engine_failure is not None:
+        binary_manager.on_engine_failure(_clip(message, 200))
+
+
 def _retry_with_system_store(succeeded: Callable[[Any], bool]):
     """Repeat the call once with the Windows certificate store after a certificate failure."""
 
@@ -123,6 +133,7 @@ def _retry_with_system_store(succeeded: Callable[[Any], bool]):
             _tls_attempt.system_store = _prefer_system_store
             try:
                 result = func(*args, **kwargs)
+                _report_broken_engine(get_last_error())
                 if not _will_retry_with_system_store(get_last_error()):
                     return result
                 logger.warning("[TLS] 內附憑證驗證失敗，改用 Windows 憑證重試 (%s)", func.__name__)

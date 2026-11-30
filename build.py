@@ -67,6 +67,7 @@ def get_hidden_imports() -> List[str]:
         "ytdlp_gui.core.cookie_manager",
         "ytdlp_gui.core.cookie_status",
         "ytdlp_gui.core.download_manager",
+        "ytdlp_gui.core.engine_service",
         "ytdlp_gui.core.gain_errors",
         "ytdlp_gui.core.history_manager",
         "ytdlp_gui.core.info_fetcher",
@@ -95,6 +96,7 @@ def get_hidden_imports() -> List[str]:
         "ytdlp_gui.gui.workbench_controller",
         "ytdlp_gui.gui.components",
         "ytdlp_gui.gui.components.batch_dialog",
+        "ytdlp_gui.gui.components.engine_banner",
         "ytdlp_gui.gui.components.my_music_view",
         "ytdlp_gui.gui.components.normalize_view",
         "ytdlp_gui.gui.components.parser_workbench_view",
@@ -372,7 +374,7 @@ def write_portable_helpers(package_dir: Path) -> None:
         "1. 第一次使用\n"
         "   - 將整個資料夾解壓縮或複製到電腦任意位置即可使用，無需安裝。\n"
         "   - 可執行「建立桌面捷徑.bat」，在桌面建立「音樂下載工具」捷徑。\n"
-        "   - 開啟「EasyMusicDL.exe」後，程式會自動檢查並就緒必要引擎元件。\n\n"
+        "   - 開啟「EasyMusicDL.exe」後，可以馬上貼上網址；第一次會在背景下載必要引擎元件，完成後自動開始。\n\n"
         "2. 下載音樂\n"
         "   - 在「網址解析」頁輸入歌名搜尋，或貼上 YouTube 單曲、播放清單連結。\n"
         "   - 格式支援 MP3 320k、M4A、OPUS，可勾選嵌入專輯封面，確認後加入下載佇列。\n"

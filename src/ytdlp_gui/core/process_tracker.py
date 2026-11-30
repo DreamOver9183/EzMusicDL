@@ -8,7 +8,7 @@ import os
 import platform
 import subprocess
 import threading
-from typing import Dict, List, Optional, Set
+from typing import Callable, Dict, List, Optional, Set
 
 logger = logging.getLogger(__name__)
 
@@ -73,15 +73,15 @@ class ProcessTracker:
         self._active: Dict[subprocess.Popen, Dict] = {}
         self._terminated_procs: Set[subprocess.Popen] = set()
 
+    # Both are read on the main thread. They do not take the lock: starting a large program holds it
+    # for as long as the antivirus scan takes, and the window must not wait for that.
     @property
     def shutting_down(self) -> bool:
-        with self._lock:
-            return self._shutting_down
+        return self._shutting_down
 
     @property
     def in_maintenance(self) -> bool:
-        with self._lock:
-            return self._maintenance
+        return self._maintenance
 
     def spawn(
         self,
@@ -89,6 +89,7 @@ class ProcessTracker:
         *,
         group: str,
         cancel_event: Optional[threading.Event] = None,
+        during_maintenance: bool = False,
         **popen_kwargs,
     ) -> subprocess.Popen:
         """
@@ -98,7 +99,7 @@ class ProcessTracker:
         with self._lock:
             if self._shutting_down:
                 raise ProcessCancelled("ProcessTracker is shutting down")
-            if self._maintenance:
+            if self._maintenance and not during_maintenance:
                 raise ProcessCancelled("ProcessTracker is in maintenance mode")
             if cancel_event is not None and cancel_event.is_set():
                 raise ProcessCancelled("Process has already been cancelled")
@@ -109,6 +110,17 @@ class ProcessTracker:
                 "cancel_event": cancel_event,
             }
             return proc
+
+    def run_when_idle(self, action: Callable[[], object]) -> bool:
+        """
+        Run a short action while no tracked process exists and none can start. Returns False without
+        running it when something is active or the program is closing.
+        """
+        with self._lock:
+            if self._shutting_down or self._active:
+                return False
+            action()
+            return True
 
     def release(self, proc: subprocess.Popen) -> None:
         """Remove process from active tracking. Safe to call multiple times."""
@@ -182,8 +194,9 @@ class ProcessTracker:
         Idempotent. Subsequent spawn calls will raise ProcessCancelled.
         """
         procs_to_kill: List[subprocess.Popen] = []
+        # Visible at once, even while another thread holds the lock to start a process
+        self._shutting_down = True
         with self._lock:
-            self._shutting_down = True
             for proc, info in list(self._active.items()):
                 procs_to_kill.append(proc)
                 setattr(proc, "_tracker_terminated", True)

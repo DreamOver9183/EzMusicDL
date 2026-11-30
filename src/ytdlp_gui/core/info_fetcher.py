@@ -62,6 +62,8 @@ class InfoFetcher:
         dm = self.download_manager
         if getattr(dm, "_paused_for_maintenance", False):
             return True
+        if not dm.parse_gate():
+            return True
         try:
             from . import process_tracker
 

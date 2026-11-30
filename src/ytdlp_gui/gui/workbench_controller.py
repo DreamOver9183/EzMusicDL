@@ -131,6 +131,23 @@ class WorkbenchController:
         self._shutdown = False
         self._blocked_reason: Optional[str] = None
         self._blocked_changed = False
+        # Set by the main window. A request made before yt-dlp is ready waits in _waiting and starts
+        # by itself; a newer request replaces it.
+        self.engine_ready: Callable[[], bool] = lambda: True
+        self.engine_wait_text: Callable[[], str] = lambda: ""
+        self._waiting: Optional[Callable[[], None]] = None
+
+    def _run_or_wait(self, worker: Callable[[], None]) -> None:
+        if self.engine_ready():
+            self._waiting = None
+            self._run_in_thread(worker)
+        else:
+            self._waiting = worker
+            self._notice = self.engine_wait_text()
+
+    @property
+    def waiting_for_engine(self) -> bool:
+        return self._waiting is not None
 
     @staticmethod
     def _default_terminate_parse() -> None:
@@ -188,6 +205,7 @@ class WorkbenchController:
         self._blocked_changed = True
         if reason is not None:
             self._blocked_reason = reason
+            self._waiting = None
             self._notice = reason
             if self._phase == "loading":
                 self._seq += 1
@@ -252,7 +270,7 @@ class WorkbenchController:
                 diag = analyze_error(exc)
                 self._result_queue.put((current_seq, ("error", diag)))
 
-        self._run_in_thread(_worker)
+        self._run_or_wait(_worker)
         return classified.kind
 
     def expand_radio(self) -> None:
@@ -283,7 +301,7 @@ class WorkbenchController:
                 diag = analyze_error(exc)
                 self._result_queue.put((current_seq, ("error", diag)))
 
-        self._run_in_thread(_worker)
+        self._run_or_wait(_worker)
 
     def _dispatch_search_outcome(
         self,
@@ -349,6 +367,16 @@ class WorkbenchController:
         if self._blocked_changed:
             self._blocked_changed = False
             changed = True
+
+        if self._waiting is not None:
+            if self.engine_ready():
+                worker, self._waiting = self._waiting, None
+                self._notice = ""
+                self._run_in_thread(worker)
+                changed = True
+            elif self._notice != self.engine_wait_text():
+                self._notice = self.engine_wait_text()
+                changed = True
 
         while not self._result_queue.empty():
             try:
@@ -479,6 +507,7 @@ class WorkbenchController:
     def shutdown(self) -> None:
         """Cease parse operations and ignore upcoming background events."""
         self._shutdown = True
+        self._waiting = None
         self._terminate_parse()
         while not self._result_queue.empty():
             try:

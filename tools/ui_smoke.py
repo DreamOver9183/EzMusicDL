@@ -2619,6 +2619,84 @@ def fake_normalize_analyze(path: Path, cancel_event: Any = None) -> Any:
     )
 
 
+def check_engine_banner(app: Any, key: str) -> Tuple[int, List[Tuple[str, str, str, str]]]:
+    """Every engine state on the parse page: banner inside the window, text fits, page still usable."""
+    from ytdlp_gui.core import engine_service as es
+
+    checks = 0
+    failures: List[Tuple[str, str, str, str]] = []
+    original = app.engine.snapshot()
+    long_folder = "C:\\" + "很長的資料夾名稱" * 12
+    states = [
+        ("checking", es.EngineSnapshot(), "", False),
+        ("downloading", es.EngineSnapshot(phase=es.DOWNLOADING, message="正在下載音樂轉檔元件 FFmpeg（105/206 MB）", progress=0.5, busy=True), "cancel", True),
+        ("partial", es.EngineSnapshot(phase=es.PARTIAL, can_parse=True, error=es.ERR_FFMPEG, report=original.report), "retry", False),
+        ("unavailable", es.EngineSnapshot(phase=es.UNAVAILABLE, error=es.ERR_YTDLP, report=original.report), "retry", False),
+        ("folder", es.EngineSnapshot(phase=es.READY, can_parse=True, can_download=True, folder_problem=f"無法寫入下載資料夾：{long_folder}", report=original.report), "settings", False),
+        ("ready", original, "", False),
+    ]
+    calls: List[str] = []
+    banner = app.engine_banner
+    actions = dict(banner._actions)
+    banner._actions = {name: (lambda n=name: calls.append(n)) for name in actions}
+    app.show_page("parse")
+    try:
+        for name, snap, action, has_bar in states:
+            app.engine._snapshot = snap
+            app._sync_engine()
+            _pump_events(app.root, 0.5)
+
+            def fail(what: str, why: str) -> None:
+                failures.append((key, f"engine_{name}", what, why))
+
+            checks += 1
+            if bool(banner.winfo_ismapped()) != bool(action):
+                fail("banner", f"橫幅顯示狀態錯誤: {banner.winfo_ismapped()}")
+                continue
+            checks += 1
+            if not app.parse_view.url_entry.winfo_ismapped() or not app.parse_view.parse_button.winfo_ismapped():
+                fail("parse_bar", "網址列沒有顯示")
+            checks += 1
+            if str(app.parse_view.url_entry.cget("state")) == "disabled":
+                fail("url_entry", "引擎未就緒時不可停用網址列")
+            for label in (app.status_bar.ytdlp_lbl, app.status_bar.ffmpeg_lbl):
+                checks += 1
+                if label.winfo_reqwidth() > label.winfo_width() + 2:
+                    fail("status_bar", f"文字放不下: {label.cget('text')}")
+            checks += 1
+            bar_bottom = app.status_bar.winfo_rooty() + app.status_bar.winfo_height()
+            if bar_bottom > app.root.winfo_rooty() + app.root.winfo_height() + 2:
+                fail("status_bar", "狀態列被推出視窗")
+            if not action:
+                continue
+            for widget_name, widget in (("label", banner.label), ("button", banner.button), ("icon", banner.icon)):
+                checks += 1
+                right = widget.winfo_rootx() + widget.winfo_width()
+                if not widget.winfo_ismapped() or right > banner.winfo_rootx() + banner.winfo_width():
+                    fail(widget_name, "元件沒有完整顯示")
+            checks += 1
+            shown = banner.label.cget("text")
+            if not shown or banner.label._label.winfo_reqwidth() > banner.label.winfo_width() + 2:
+                fail("label", f"文字放不下: {shown!r}")
+            checks += 1
+            if name == "folder" and not shown.endswith("…"):
+                fail("label", "過長的路徑應該以省略號截斷")
+            checks += 1
+            if bool(banner.bar.winfo_ismapped()) != has_bar:
+                fail("bar", "進度條顯示狀態錯誤")
+            checks += 1
+            del calls[:]
+            banner.button.invoke()
+            if calls != [action]:
+                fail("button", f"按鈕動作錯誤: {calls}")
+    finally:
+        banner._actions = actions
+        app.engine._snapshot = original
+        app._sync_engine()
+        _pump_events(app.root, 0.3)
+    return checks, failures
+
+
 def _wait_normalize(app: Any, condition: Any, timeout: float = 5.0) -> bool:
     end = time.time() + timeout
     while time.time() < end:
@@ -4058,7 +4136,18 @@ def run_smoke_tests(
         from ytdlp_gui.gui.main_window import YTDLPGUIApp
         from ytdlp_gui.gui.window_geometry import compute_window_geometry, get_logical_work_area
 
-        app = YTDLPGUIApp()
+        app = YTDLPGUIApp(
+            bootstrap_report=BootstrapReport(
+                ok=True,
+                ytdlp_ok=True,
+                ytdlp_version="2024.03.10",
+                ffmpeg_ok=True,
+                ffmpeg_version="6.0",
+                ffprobe_ok=True,
+                deno_ok=True,
+                deno_version="deno 1.40.0",
+            )
+        )
 
         system_dpi_scaling = 1.0
         try:
@@ -4245,6 +4334,10 @@ def run_smoke_tests(
             dim_key = f"{target_w}x{target_h}"
             app.root.geometry(f"{target_w}x{target_h}")
             _pump_events(app.root, 0.6)
+
+            banner_checks, banner_failures = check_engine_banner(app, dim_key)
+            total_checks += banner_checks
+            failures.extend(banner_failures)
 
             for page in app.PAGE_KEYS:
                 app.show_page(page)

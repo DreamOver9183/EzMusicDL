@@ -287,6 +287,13 @@ class StatusBar(ctk.CTkFrame):
         )
         self.ffmpeg_lbl.configure(text=f" {ffmpeg_text}", image=f_img)
 
+    def set_engine_busy(self, ytdlp_ready: bool = False) -> None:
+        """Engines are being checked or installed for the first time."""
+        pending = get_icon("info", size=14, variant="muted")
+        if not ytdlp_ready:
+            self.ytdlp_lbl.configure(text=" yt-dlp 準備中", image=pending)
+        self.ffmpeg_lbl.configure(text=" FFmpeg 準備中", image=pending)
+
     def set_cookie(self, state: Optional[str]) -> None:
         """Update cookie lamp button status dot, warning icon, and text."""
         label, dot_color_key, needs_attention = describe_cookie_status(state)

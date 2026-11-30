@@ -35,7 +35,7 @@ setup_paths()
 
 try:
     from ytdlp_gui.gui.main_window import YTDLPGUIApp
-    from ytdlp_gui.main import run_self_update_test, run_startup_bootstrap_ui
+    from ytdlp_gui.main import run_self_update_test
     from ytdlp_gui.utils.logger import flush_logs, get_log_manager, log_startup_environment
     from ytdlp_gui.utils.paths import get_logs_dir
 except ImportError as e:
@@ -68,7 +68,7 @@ def watchdog():
 
 
 def main():
-    """Start the application with automatic 3-stage environment check -> download -> verify."""
+    """Open the main window. Engines are checked in the background once it is visible."""
     if "--self-update-test" in sys.argv:
         sys.exit(run_self_update_test())
     if "--ui-selfcheck" in sys.argv:
@@ -79,18 +79,13 @@ def main():
     try:
         get_log_manager()
         log_startup_environment()
-        report = run_startup_bootstrap_ui()
-        if not report or not report.ok:
-            logging.warning("啟動環境檢查未通過或被使用者取消，結束程式")
-            flush_logs()
-            sys.exit(1)
 
         global STARTUP_COMPLETE
         timer = threading.Timer(STARTUP_TIMEOUT_S, watchdog)
         timer.daemon = True
         timer.start()
 
-        app = YTDLPGUIApp(bootstrap_report=report)
+        app = YTDLPGUIApp()
         STARTUP_COMPLETE = True
         flush_logs()
         app.run()

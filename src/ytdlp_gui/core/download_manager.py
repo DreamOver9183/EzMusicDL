@@ -124,6 +124,10 @@ class DownloadManager:
         self._stopping: bool = False
         self._started: bool = False
         self._paused_for_maintenance: bool = False
+        # Set by the main window to the engine service. Nothing starts while these return False;
+        # on_engine_changed() starts what has been waiting.
+        self.engine_gate: Callable[[], bool] = lambda: True
+        self.parse_gate: Callable[[], bool] = lambda: True
         self.max_concurrent_downloads = _clamp_concurrent(
             settings_manager.get("max_concurrent_downloads", 2)
         )
@@ -155,6 +159,13 @@ class DownloadManager:
             if self._stopping or process_tracker.tracker.shutting_down:
                 return
             self._started = True
+        self._process_queue()
+
+    def on_engine_changed(self) -> None:
+        """The engines became available or unavailable. Any thread."""
+        if self._is_shutting_down():
+            return
+        self._notify_listeners("engine", "")
         self._process_queue()
 
     def add_download(
@@ -739,6 +750,7 @@ class DownloadManager:
             or self._paused_for_maintenance
             or process_tracker.tracker.shutting_down
             or process_tracker.tracker.in_maintenance
+            or not self.engine_gate()
         ):
             return
 

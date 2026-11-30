@@ -320,6 +320,7 @@ class ParserWorkbenchView(ctk.CTkFrame):
             text="正在解析...",
             font=font(15, bold=True),
             text_color=COLORS["text_secondary"],
+            wraplength=320,
         )
         self.loading_label.pack(pady=80)
 
@@ -813,6 +814,8 @@ class ParserWorkbenchView(ctk.CTkFrame):
                 self.idle_notice_lbl.configure(text="")
                 if self.idle_notice_lbl.winfo_manager():
                     self.idle_notice_lbl.pack_forget()
+        elif phase == "loading":
+            self.loading_label.configure(text=self.controller.notice or "正在解析...")
         elif phase == "error":
             err = self.controller.error
             if err:

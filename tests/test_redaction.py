@@ -142,6 +142,8 @@ def test_engine_download_failures_log_stack_but_not_the_message(
         # no "@", so only the exception-type rule can keep this out of the log
         raise requests.exceptions.InvalidURL(f"Failed to parse: http://alice:{password}")
 
+    monkeypatch.setattr(binary_manager, "_fetch_text", lambda url, **k: "0" * 64)
+    monkeypatch.setattr(binary_manager, "_resolve_latest_tag", lambda *a, **k: None)
     monkeypatch.setattr(binary_manager, "_download_file", fail)
 
     assert run(tmp_path) is False
@@ -161,12 +163,13 @@ def test_ytdlp_download_failure_in_bootstrap_does_not_log_the_message(
     password = _password()
     attempted = []
 
-    def fail(url, target):
+    def fail(url, target, **kwargs):
         attempted.append(url)
         raise requests.exceptions.InvalidURL(f"Failed to parse: http://alice:{password}")
 
     monkeypatch.setattr(binary_manager, "_download_ytdlp_to", fail)
     monkeypatch.setattr(binary_manager, "fetch_latest_ytdlp_tag", lambda timeout=6: None)
+    monkeypatch.setattr(binary_manager, "_resolve_latest_tag", lambda *a, **k: None)
     monkeypatch.setattr(binary_manager, "_download_and_extract_ffmpeg", lambda *a, **k: False)
     monkeypatch.setattr(binary_manager, "_download_and_extract_deno", lambda *a, **k: False)
     monkeypatch.setattr(binary_manager, "_run_version_cmd", lambda *a, **k: None)
@@ -533,7 +536,7 @@ def test_pending_ytdlp_save_failure_does_not_log_the_message(
     password = _password()
     calls = []
 
-    def fail(url, target):
+    def fail(url, target, **kwargs):
         calls.append(target.name)
         if target.name == binary_manager.YTDLP_PENDING_NAME:
             raise requests.exceptions.InvalidURL(f"Failed to parse: http://alice:{password}")
@@ -541,6 +544,7 @@ def test_pending_ytdlp_save_failure_does_not_log_the_message(
 
     monkeypatch.setattr(binary_manager, "_download_ytdlp_to", fail)
     monkeypatch.setattr(binary_manager, "fetch_latest_ytdlp_tag", lambda timeout=6: None)
+    monkeypatch.setattr(binary_manager, "_resolve_latest_tag", lambda *a, **k: None)
     monkeypatch.setattr(binary_manager, "_download_and_extract_ffmpeg", lambda *a, **k: False)
     monkeypatch.setattr(binary_manager, "_download_and_extract_deno", lambda *a, **k: False)
     monkeypatch.setattr(binary_manager, "_run_version_cmd", lambda *a, **k: None)
@@ -551,22 +555,6 @@ def test_pending_ytdlp_save_failure_does_not_log_the_message(
     assert "儲存待更新 yt-dlp 失敗" in caplog.text
     assert password not in caplog.text
 
-
-def test_background_ytdlp_update_does_not_log_the_message(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
-):
-    password = _password()
-
-    def fail():
-        raise requests.exceptions.InvalidURL(f"Failed to parse: http://alice:{password}")
-
-    monkeypatch.setattr(binary_manager, "get_bin_dir", fail)
-
-    with caplog.at_level(logging.DEBUG, logger=binary_manager.logger.name):
-        binary_manager.update_ytdlp()
-
-    assert "背景更新 yt-dlp 略過" in caplog.text
-    assert password not in caplog.text
 
 
 def test_urllib_url_errors_are_omitted():

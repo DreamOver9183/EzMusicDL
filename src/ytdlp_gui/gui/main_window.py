@@ -13,8 +13,10 @@ import customtkinter as ctk
 from ytdlp_gui import __version__
 from ytdlp_gui.core import binary_manager
 from ytdlp_gui.core.download_manager import DownloadManager, DownloadStatus
+from ytdlp_gui.core.engine_service import CHECKING, DOWNLOADING, MSG_WAIT, EngineService
 from ytdlp_gui.core.settings_manager import SettingsManager
 from ytdlp_gui.core.update_checker import UpdateChecker
+from ytdlp_gui.gui.components.engine_banner import EngineBanner
 from ytdlp_gui.gui.components.my_music_view import MyMusicView
 from ytdlp_gui.gui.components.normalize_view import NormalizeView
 from ytdlp_gui.gui.components.parser_workbench_view import ParserWorkbenchView
@@ -45,12 +47,21 @@ class YTDLPGUIApp:
 
     PAGE_KEYS: Tuple[str, ...] = ("parse", "queue", "library", "normalize", "settings")
 
-    def __init__(self, bootstrap_report: Optional[binary_manager.BootstrapReport] = None):
+    def __init__(
+        self,
+        bootstrap_report: Optional[binary_manager.BootstrapReport] = None,
+        engine: Optional[EngineService] = None,
+    ):
+        """With a report the engines are taken as they are and never checked (tests, self-check)."""
         init_logging()
         self.logger = get_logger(__name__)
-        self.bootstrap_report = bootstrap_report
+        self._check_engines = bootstrap_report is None
 
         self.settings_manager = SettingsManager()
+        self.engine = engine or EngineService(
+            downloads_dir=lambda: self.settings_manager.get("output_directory") or ""
+        )
+        self._shown_engine_report: Optional[binary_manager.BootstrapReport] = None
         ctk.set_appearance_mode("dark")
 
         self.download_manager = DownloadManager(self.settings_manager)
@@ -67,7 +78,17 @@ class YTDLPGUIApp:
             download_manager=self.download_manager,
             update_checker=self.update_checker,
             workbench_controller=self.workbench_controller,
+            bootstrap=self.engine.repair,
+            engine_status=self.engine.status_dict,
         )
+        self.download_manager.engine_gate = lambda: self.engine.can_download
+        self.download_manager.parse_gate = lambda: self.engine.can_parse
+        self.workbench_controller.engine_ready = lambda: self.engine.can_parse
+        self.workbench_controller.engine_wait_text = self._engine_wait_text
+        binary_manager.on_engine_failure = self.engine.report_broken
+        if bootstrap_report is not None:
+            self.engine.adopt(bootstrap_report)
+        self.engine.add_listener(self.download_manager.on_engine_changed)
         self._latest_update_info: Optional[dict] = None
         self._update_banner_dismissed = False
         self._last_completed_count = 0
@@ -96,6 +117,9 @@ class YTDLPGUIApp:
         self.root.after(0, self.download_manager.start)
         self.root.after(50, lambda: apply_windows_titlebar(self.root))
         self.root.after(200, self._set_window_icon)
+        if self._check_engines:
+            # The window is drawn first; the check itself never runs on this thread
+            self.root.after(100, self.engine.start)
         self.root.after(1500, self._start_background_update_check)
 
         self.notification_manager = init_notifications(self.root)
@@ -139,12 +163,21 @@ class YTDLPGUIApp:
         self.content_frame = ctk.CTkFrame(self.root, fg_color="transparent")
         self.content_frame.grid(row=0, column=1, sticky="nsew", padx=20, pady=16)
         self.content_frame.grid_columnconfigure(0, weight=1)
-        self.content_frame.grid_rowconfigure(0, weight=0)  # Update banner
+        self.content_frame.grid_rowconfigure(0, weight=0)  # Engine and update banners
         self.content_frame.grid_rowconfigure(1, weight=1)  # Active page view
+
+        self.banner_box = ctk.CTkFrame(self.content_frame, fg_color="transparent", height=0)
+        self.banner_box.grid_columnconfigure(0, weight=1)
+        self.engine_banner = EngineBanner(
+            self.banner_box,
+            on_retry=self.engine.retry,
+            on_cancel=self.engine.cancel_download,
+            on_open_settings=lambda: self.show_page("settings"),
+        )
 
         # App update banner (hidden initially)
         self.update_banner = ctk.CTkFrame(
-            self.content_frame,
+            self.banner_box,
             fg_color=COLORS["brand_subtle"],
             border_width=1,
             border_color=COLORS["brand_accent"],
@@ -373,10 +406,7 @@ class YTDLPGUIApp:
             self.queue_view.refresh(snapshot)
 
             # Update engine status
-            if self.bootstrap_report:
-                self.status_bar.set_engine(self.bootstrap_report)
-            else:
-                self.status_bar.set_engine(binary_manager.get_engine_status())
+            self._sync_engine()
 
             # Update cookie lamp
             self.status_bar.set_cookie(self.download_manager.get_cookie_status())
@@ -414,6 +444,9 @@ class YTDLPGUIApp:
                 self.library_view.refresh_list()
             self._last_completed_count = completed
 
+            if any(evt == "engine" for evt, _ in events):
+                self._sync_engine()
+
             # Check if any event is cookie_status
             for evt, _ in events:
                 if evt == "cookie_status":
@@ -429,6 +462,31 @@ class YTDLPGUIApp:
             self.parse_view.check_clipboard()
             self.download_manager.refresh_cookie_status()
             self.status_bar.set_cookie(self.download_manager.get_cookie_status())
+
+    def _engine_wait_text(self) -> str:
+        snap = self.engine.snapshot()
+        return snap.error or MSG_WAIT
+
+    def _sync_engine(self) -> None:
+        """Show the engine state in the status bar and the banner. Main thread only."""
+        snap = self.engine.snapshot()
+        if snap.report is None or (not snap.can_download and snap.phase in (CHECKING, DOWNLOADING)):
+            if snap.report is not None and snap.can_parse:
+                self.status_bar.set_engine(snap.report)
+            self.status_bar.set_engine_busy(ytdlp_ready=snap.can_parse)
+        else:
+            self.status_bar.set_engine(snap.report)
+        self.engine_banner.show(snap)
+        self._place_banners()
+        if self.current_page == "settings" and snap.report is not self._shown_engine_report:
+            self.settings_controller.refresh_engine_status()
+        self._shown_engine_report = snap.report
+
+    def _place_banners(self) -> None:
+        if self.engine_banner.winfo_manager() or self.update_banner.winfo_manager():
+            self.banner_box.grid(row=0, column=0, sticky="ew")
+        else:
+            self.banner_box.grid_remove()
 
     def _start_background_update_check(self) -> None:
         import threading
@@ -447,7 +505,8 @@ class YTDLPGUIApp:
         self.update_banner_lbl.configure(
             text=f"發現應用程式新版本 v{latest}（目前 v{__version__}），可立即更新"
         )
-        self.update_banner.grid(row=0, column=0, sticky="ew", pady=(0, 12))
+        self.update_banner.grid(row=1, column=0, sticky="ew", pady=(0, 12))
+        self._place_banners()
 
     def _on_background_update_checked(self, info: Optional[dict]) -> None:
         if not info:
@@ -467,10 +526,12 @@ class YTDLPGUIApp:
             self._show_update_banner(info)
         else:
             self.update_banner.grid_remove()
+            self._place_banners()
 
     def _dismiss_update_banner(self) -> None:
         self._update_banner_dismissed = True
         self.update_banner.grid_remove()
+        self._place_banners()
 
     def _open_update_settings(self) -> None:
         self.show_page("settings")
@@ -483,6 +544,7 @@ class YTDLPGUIApp:
                 self.bridge.stop()
             except Exception:
                 pass
+        self._shutdown_engine()
         try:
             self.settings_view.shutdown()
         except Exception:
@@ -529,6 +591,13 @@ class YTDLPGUIApp:
             pass
         sys.exit(0)
 
+    def _shutdown_engine(self) -> None:
+        try:
+            binary_manager.on_engine_failure = None
+            self.engine.shutdown()
+        except Exception:
+            pass
+
     def _shutdown_normalize(self) -> None:
         try:
             self.normalize_view.shutdown()
@@ -540,11 +609,13 @@ class YTDLPGUIApp:
             pass
 
     def _on_save_path_changed(self, new_path: str) -> None:
+        # The settings page only accepts a folder it could write to
+        self.engine.set_folder_problem("")
         self.library_view.refresh_list()
 
     def _on_engine_repaired(self, report: binary_manager.BootstrapReport) -> None:
-        self.bootstrap_report = report
-        self.status_bar.set_engine(report)
+        # The service already holds this report; it arrives here when the repair has finished
+        self._sync_engine()
 
     def _set_window_icon(self) -> None:
         ico_path = get_resource_path("assets/icon.ico")
@@ -598,6 +669,7 @@ class YTDLPGUIApp:
                 except Exception:
                     pass
 
+            self._shutdown_engine()
             try:
                 self.settings_view.shutdown()
             except Exception:

@@ -36,6 +36,7 @@ def _block_side_effects(calls: List[str]) -> None:
 
     from ytdlp_gui.core.cookie_manager import CookieManager
     from ytdlp_gui.core.download_manager import DownloadManager
+    from ytdlp_gui.core.engine_service import EngineService
     from ytdlp_gui.core.update_checker import UpdateChecker
 
     targets: List[Any] = [
@@ -64,6 +65,7 @@ def _block_side_effects(calls: List[str]) -> None:
         (DownloadManager, "start", lambda self: None),
         (DownloadManager, "_process_queue", lambda self: None),
         (UpdateChecker, "check", lambda self, force=False: {"available": False}),
+        (EngineService, "_launch", lambda self: None),
     ):
         assert hasattr(owner, name), name
         setattr(owner, name, value)
@@ -81,7 +83,7 @@ def _check_pages(report: Dict[str, Any]) -> None:
     from ytdlp_gui.gui.main_window import YTDLPGUIApp
 
     started = time.perf_counter()
-    app = YTDLPGUIApp(bootstrap_report=BootstrapReport(ok=True, ytdlp_ok=True, ffmpeg_ok=True, deno_ok=True))
+    app = YTDLPGUIApp(bootstrap_report=BootstrapReport(ok=True, ytdlp_ok=True, ffmpeg_ok=True, ffprobe_ok=True, deno_ok=True))
     # Tk prints these and goes on; here they are failures
     app.root.report_callback_exception = lambda *exc: report["callback_errors"].append(
         "".join(traceback.format_exception(*exc))

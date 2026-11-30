@@ -38,10 +38,13 @@
 - 修復引擎等需要暫停時用 `DownloadManager.pause_for_maintenance()`／`resume_after_maintenance()`（可恢復）；`stop_all_downloads()` 只用於結束程式。暫停靠「同一鎖區塊內改回 `pending` 並設取消事件」，不要在 worker 內另加狀態判斷。
 - 「音量標準化」是程式中唯一會改寫使用者既有音樂檔的功能：只在使用者按下並確認後執行，規則見 `docs/rgs/specs/M13-normalize.md`。`core/mp3_gain.py`、`core/opus_gain.py` 是只處理 bytes 的純函式；檔案讀寫與替換只在 `core/volume_normalizer.py`；看不懂的結構一律拒絕。
 - 音量刻度與 MP3Gain 相同（89 dB = -18 LUFS）；FFmpeg 量測一律開 `dualmono`。
+- 引擎（yt-dlp、FFmpeg、Deno）的狀態只由 `core/engine_service.py` 管理，在背景檢查、安裝與更新；主視窗先出現。能不能解析／下載由 `can_parse`／`can_download` 決定，接在 `DownloadManager.engine_gate`／`parse_gate` 與 `WorkbenchController.engine_ready`，不要另外判斷。主執行緒不執行任何引擎；`get_engine_status()` 會執行 4 個行程，畫面一律用 `EngineService.status_dict()`。
+- 替換引擎檔一律在 `process_tracker.tracker.run_when_idle()` 內，與啟動行程互斥。引擎下載一律比對同一個 release 的官方 SHA-256，**比對通過才可以執行或替換**。
+- `bin/` 以外的 yt-dlp（例如 `PATH` 上的）一律不使用。
 - 大量列的表格用 `ttk.Treeview`（不受 CustomTkinter 縮放管理，字型與列高要自己乘縮放）。
 - 通知：背景執行緒只呼叫 `show_success`／`show_error`（只放佇列），顯示由 `NotificationManager.start()` 在主執行緒輪詢。
 - 設定頁的邏輯在 `gui/settings_controller.py`；確認框、資料夾對話框、開網頁、寫剪貼簿只經過 `SettingsView` 的四個注入點。
-- 縮圖一律經 `gui/thumbnail_loader.py`；網址改變時先換回佔位圖。退出順序：事件橋接 → 解析控制器 → 縮圖載入器 → 畫面 → 音量標準化 → `stop_all_downloads()`。
+- 縮圖一律經 `gui/thumbnail_loader.py`；網址改變時先換回佔位圖。退出順序：事件橋接 → 引擎服務 → 解析控制器 → 縮圖載入器 → 畫面 → 音量標準化 → `stop_all_downloads()`。
 - 開啟檔案或資料夾一律經 `utils/shell_actions.py`，不用 `shell=True`。
 - 只在視窗取得焦點時讀剪貼簿；使用者按接受或略過時用提示當下記住的網址，**不可重新讀剪貼簿**；只提示 YouTube 連結。
 - `DownloadItem.progress` 一律是 0–100 的百分比（包含小於 1 的值）。
@@ -174,6 +177,9 @@
 - 打包會刪掉 `dist/` 內其他檔案 → 舊版 `clean_build()` 刪除整個 `dist/` → 現在只刪本次產物；新增清理目標時保留這個限制，遇到 junction 或符號連結不跟進。
 - 打包 zip 可能收進使用者資料 → 比對資料夾名稱沒轉小寫，`Data/`、`Bin/` 繞過排除；`rglob` 會走進 junction → 比對前轉小寫，走訪時略過連結。
 - 打包版會執行放在執行檔旁的 Python 檔（實測） → `setup_paths` 把 `src/` 或執行檔資料夾排到 `sys.path` 最前面，PyInstaller 依 `sys.path` 順序找模組 → 打包版不加任何模組路徑；驗收畫面用 `EasyMusicDL.exe --ui-selfcheck <新的報告檔>`（隔離資料夾、不連網、不啟動行程）。需要操作更多功能時，在複本加入驗收程式另外打包，並比對模組與 CI 版相同。
+- 首次啟動時主視窗停頓 → `ProcessTracker` 在鎖內啟動行程，防毒掃描大型引擎檔時 `CreateProcess` 要好幾秒，主執行緒讀 `shutting_down` 也要等鎖 → 這兩個旗標不取鎖；關閉時先設旗標再取鎖。
+- 按鈕按下後永遠停用 → 重試後的狀態和之前相同，畫面因「狀態沒變」略過更新 → 重試時先發佈一個中間狀態，並在不忙碌時恢復按鈕。
+- 橫幅第一次顯示時文字是空的 → 綁在外框的 `<Configure>` 發生時，內層標籤還沒有寬度 → 綁在要量寬度的那個元件上。
 - 打包版無法用 `PostMessage` 點擊驗證 → Tk 依實際游標位置分派滑鼠事件 → 切頁用暫存複本的自動切頁入口另外打包驗證，不移動使用者的滑鼠。
 - 啟動打包版做驗收會連網檢查並可能下載引擎 → 啟動流程會查最新版本 → 放入本機引擎複本，並把該行程的代理環境變數指向不存在的位址。
 - 改了設定預設值，既有使用者沒有變化 → 第一次啟動就把全部預設值寫進 `settings.json` → 需要改既有行為時要明確處理舊值。
