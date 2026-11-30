@@ -54,6 +54,13 @@ OPERATION_TEXT = {
     OP_UNDO: "正在還原",
 }
 
+# Ransomware protection (confirmed with PC-cillin) can end an unsigned program that rewrites several
+# music files in a row. Nothing is lost, but the user has to know why the window disappeared.
+ANTIVIRUS_NOTE = (
+    "部分防毒軟體（例如 PC-cillin）的勒索軟體防護，可能在途中關閉本程式。"
+    "遇到時，請在防毒軟體把 EasyMusicDL.exe 加入信任的程式，重新開啟後再執行一次。歌曲不會損壞，已調整的仍可還原。"
+)
+
 CONFIRM_NOTE = "會直接改寫這些檔案：只改檔案內的增益值，不重新編碼，之後可以用「還原」復原。"
 
 UNDO_NOTE = "會直接改寫這些檔案，把增益值改回調整前。"
@@ -579,7 +586,7 @@ class NormalizeView(ctk.CTkFrame):
             self._notice = "沒有需要調整的歌曲"
             self._sync()
             return
-        if self.ask_yes_no("音量標準化", f"{subject}\n\n{CONFIRM_NOTE}"):
+        if self.ask_yes_no("音量標準化", f"{subject}\n\n{CONFIRM_NOTE}\n\n{ANTIVIRUS_NOTE}"):
             self.controller.apply()
         self._sync()
 
@@ -597,7 +604,7 @@ class NormalizeView(ctk.CTkFrame):
             self._notice = "沒有可還原的歌曲"
             self._sync()
             return
-        if self.ask_yes_no("還原音量", f"{subject}\n\n{UNDO_NOTE}"):
+        if self.ask_yes_no("還原音量", f"{subject}\n\n{UNDO_NOTE}\n\n{ANTIVIRUS_NOTE}"):
             self.controller.undo()
         self._sync()
 

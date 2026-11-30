@@ -5,6 +5,7 @@ from dataclasses import replace
 from pathlib import Path
 import threading
 import time
+import types
 
 import pytest
 
@@ -609,3 +610,46 @@ def test_core_does_not_import_gui_or_tk():
 
 def test_tracker_is_looked_up_at_call_time(process_tracker_instance):
     assert process_tracker.tracker is process_tracker_instance
+
+
+# ---- confirmation dialogs (no window: the methods only touch the attributes given here) ----
+
+
+APPLY = ("_on_apply", "音量標準化", "不重新編碼", "改回調整前")
+UNDO = ("_on_undo", "還原音量", "改回調整前", "不重新編碼")
+
+
+def _press(method, count, pending, answer):
+    from ytdlp_gui.gui.components.normalize_view import NormalizeView
+
+    asked, done = [], []
+    view = types.SimpleNamespace(
+        controller=types.SimpleNamespace(
+            summary=lambda: types.SimpleNamespace(to_adjust=count, can_undo=count),
+            apply=lambda: done.append("_on_apply"),
+            undo=lambda: done.append("_on_undo"),
+        ),
+        _pending_count=lambda: pending,
+        _sync=lambda: None,
+        ask_yes_no=lambda *args: (asked.append(args), answer)[1],
+    )
+    getattr(NormalizeView, method)(view)
+    return asked, done, view._notice
+
+
+@pytest.mark.parametrize("count, pending", [(3, 0), (3, 2), (0, 2)])
+@pytest.mark.parametrize("answer", [False, True])
+@pytest.mark.parametrize("method, title, own, other", [APPLY, UNDO])
+def test_confirmation_warns_about_antivirus(method, title, own, other, answer, count, pending):
+    [(shown_title, message)], done, notice = _press(method, count, pending, answer)
+    assert shown_title == title and notice == ""
+    assert "直接改寫" in message and own in message and other not in message
+    assert ("3 首" in message) == (count == 3) and ("2 首" in message) == (pending == 2)
+    for text in ("防毒軟體", "PC-cillin", "EasyMusicDL.exe", "加入信任的程式", "重新開啟", "不會損壞", "仍可還原"):
+        assert text in message
+    assert done == ([method] if answer else [])
+
+
+@pytest.mark.parametrize("method, notice", [("_on_apply", "沒有需要調整的歌曲"), ("_on_undo", "沒有可還原的歌曲")])
+def test_nothing_to_do_asks_nothing(method, notice):
+    assert _press(method, 0, 0, True) == ([], [], notice)

@@ -2757,6 +2757,8 @@ def check_behavior_normalize(app: Any, downloads: Path, tmp_path: Path) -> List[
     _pump_events(app.root, 0.3)
     if len(calls["ask"]) != 1 or controller.operation or calls["apply"]:
         fail("confirm_no", f"按「否」之後仍有動作: {calls}, operation={controller.operation}")
+    if not calls["ask"] or "加入信任的程式" not in calls["ask"][-1][1]:
+        fail("confirm_antivirus", f"確認訊息沒有防毒提示: {calls['ask']}")
 
     # 2. Analyze through the real button
     view.analyze_button.invoke()
@@ -2787,6 +2789,9 @@ def check_behavior_normalize(app: Any, downloads: Path, tmp_path: Path) -> List[
         fail("undo", "還原沒有結束")
     if sorted(calls["undo"]) != sorted(units):
         fail("undo_files", f"還原對象不符: {calls['undo']}")
+
+    if not calls["ask"] or "還原" not in calls["ask"][-1][0] or "加入信任的程式" not in calls["ask"][-1][1]:
+        fail("undo_antivirus", f"還原的確認訊息沒有防毒提示: {calls['ask']}")
 
     # 5. Stop: a slow analysis must stop, the window must stay responsive, buttons must come back
     gate = threading.Event()

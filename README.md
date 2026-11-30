@@ -51,7 +51,7 @@ pip install pytest
 python -m pytest tests -q
 ```
 
-預設執行 858 個離線測試（含在暫存目錄實際執行更新用 PowerShell 腳本的情境，約需兩到三分鐘）。需要外部工具或外網的測試標記為 `network`，以 `python -m pytest tests -q -m network` 另外執行。其中實際下載音訊的測試另需設定環境變數 `EZDL_ALLOW_DOWNLOAD=1`。介面版面可用 `python tools/ui_smoke.py` 檢查（需要 Windows 桌面）。
+預設執行 872 個離線測試（含在暫存目錄實際執行更新用 PowerShell 腳本的情境，約需兩到三分鐘）。需要外部工具或外網的測試標記為 `network`，以 `python -m pytest tests -q -m network` 另外執行。其中實際下載音訊的測試另需設定環境變數 `EZDL_ALLOW_DOWNLOAD=1`。介面版面可用 `python tools/ui_smoke.py` 檢查（需要 Windows 桌面）。
 
 ## 使用方式
 
@@ -59,6 +59,7 @@ python -m pytest tests -q
 2. 從結果中選擇歌曲與格式，按「加入下載佇列」
 3. 在「我的音樂」頁點選曲目，用系統播放器開啟，或開啟所在的資料夾
 4. 音量忽大忽小時，到「音量標準化」頁選資料夾，按「分析音量」，再按「標準化」；不滿意可按「還原」
+   - 部分防毒軟體（例如 PC-cillin）的勒索軟體防護，可能在途中關閉未簽章的程式。遇到時，在防毒軟體把 `EasyMusicDL.exe` 加入信任的程式，重新開啟後再執行一次。歌曲不會損壞，已調整的仍可還原；留下的 `.ezdl-gain-*.tmp` 之後執行時會自動清除。搬移程式資料夾後可能要重新加入信任
 
 - 若下載失敗或引擎異常，到「系統設定」頁按「檢查並更新下載引擎」
 - 部分地區的 YouTube 可能需要使用 VPN
