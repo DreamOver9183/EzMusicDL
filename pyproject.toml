@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "easymusicdl"
 version = "2026.11.21"
-description = "Desktop GUI for downloading music as MP3 (powered by yt-dlp)"
+description = "Desktop GUI for downloading music as MP3, M4A, OPUS (powered by yt-dlp)"
 readme = "README.md"
 license = {file = "LICENSE"}
 authors = [

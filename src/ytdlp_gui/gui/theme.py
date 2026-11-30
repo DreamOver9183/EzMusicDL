@@ -42,19 +42,6 @@ COLORS: Dict[str, str] = {
     "danger_border": "#6E2B2A",
 }
 
-# ---------------------------------------------------------------------------
-# 舊鍵名別名（舊畫面仍在使用，M11 才移除；值必須引用上表的值）
-# ---------------------------------------------------------------------------
-_LEGACY_COLOR_ALIASES: Dict[str, str] = {
-    "accent": COLORS["brand_fill"],
-    "accent_hover": COLORS["brand_hover"],
-    "accent_subtle": COLORS["brand_subtle"],
-    "accent_border": COLORS["brand_accent"],
-    "bg_control": COLORS["bg_elevated"],
-    "bg_surface_subtle": COLORS["bg_elevated"],
-    "danger": COLORS["danger_text"],
-}
-COLORS.update(_LEGACY_COLOR_ALIASES)
 
 # ---------------------------------------------------------------------------
 # 合法文字配對矩陣 (文字鍵, 底色鍵)，供畫面排版與 WCAG 對比測試使用

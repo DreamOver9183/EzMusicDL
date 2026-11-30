@@ -191,3 +191,16 @@ def test_error_rules_content_and_no_assist_fix():
         assert "協助與修復" not in rule.title
         assert "協助與修復" not in rule.detail
         assert "協助與修復" not in rule.suggestion
+
+        assert "設定與修復" not in rule.title
+        assert "設定與修復" not in rule.detail
+        assert "設定與修復" not in rule.suggestion
+
+        assert "右上角" not in rule.title
+        assert "右上角" not in rule.detail
+        assert "右上角" not in rule.suggestion
+
+        assert "純 MP3" not in rule.title and "純 MP3" not in rule.detail and "純 MP3" not in rule.suggestion
+        assert "下載 MP3" not in rule.title and "下載 MP3" not in rule.detail and "下載 MP3" not in rule.suggestion
+        assert "已存成 MP3" not in rule.title and "已存成 MP3" not in rule.detail and "已存成 MP3" not in rule.suggestion
+        assert "轉換 MP3" not in rule.title and "轉換 MP3" not in rule.detail and "轉換 MP3" not in rule.suggestion

@@ -53,14 +53,14 @@ EXPECTED_BASE_COLORS: Dict[str, str] = {
     "danger_border": "#6E2B2A",
 }
 
-EXPECTED_LEGACY_ALIASES: Dict[str, str] = {
-    "accent": "brand_fill",
-    "accent_hover": "brand_hover",
-    "accent_subtle": "brand_subtle",
-    "accent_border": "brand_accent",
-    "bg_control": "bg_elevated",
-    "bg_surface_subtle": "bg_elevated",
-    "danger": "danger_text",
+REMOVED_LEGACY_ALIASES: Set[str] = {
+    "accent",
+    "accent_hover",
+    "accent_subtle",
+    "accent_border",
+    "bg_control",
+    "bg_surface_subtle",
+    "danger",
 }
 
 FORBIDDEN_TEXT_COLOR_KEYS = {
@@ -113,9 +113,8 @@ def test_colors_format_and_values():
         assert key in COLORS, f"Base token {key!r} missing from COLORS"
         assert COLORS[key] == expected_val, f"COLORS[{key!r}]={COLORS[key]!r}, expected {expected_val!r}"
 
-    for alias, target in EXPECTED_LEGACY_ALIASES.items():
-        assert alias in COLORS, f"Alias {alias!r} missing from COLORS"
-        assert COLORS[alias] == COLORS[target], f"COLORS[{alias!r}] ({COLORS[alias]}) != COLORS[{target!r}] ({COLORS[target]})"
+    for alias in REMOVED_LEGACY_ALIASES:
+        assert alias not in COLORS, f"Legacy alias {alias!r} must not exist in COLORS"
 
 
 # --- Test 2: TEXT_PAIRS matrix completeness and WCAG contrast ---
@@ -182,11 +181,6 @@ def test_static_scan_color_usages():
 
     excluded_rel_paths = {
         Path("utils/logger.py"),
-        Path("gui/components/download_options.py"),
-        Path("gui/components/download_queue.py"),
-        Path("gui/components/progress_display.py"),
-        Path("gui/components/simple_url_input.py"),
-        Path("gui/components/video_preview.py"),
     }
 
     all_py_files = [
@@ -202,10 +196,11 @@ def test_static_scan_color_usages():
         content = py_file.read_text(encoding="utf-8")
         lines = content.splitlines()
 
-        # 1. Verify COLORS keys
+        # 1. Verify COLORS keys and ensure no legacy aliases are used
         for key in color_key_pattern.findall(content):
             total_color_refs += 1
             assert key in COLORS, f"Undefined color key {key!r} referenced in {py_file}"
+            assert key not in REMOVED_LEGACY_ALIASES, f"Legacy color alias {key!r} referenced in {py_file}"
 
         # 2. Verify text_color rules
         for line_no, line in enumerate(lines, start=1):
@@ -226,16 +221,31 @@ def test_static_scan_color_usages():
             # Arguments should be just window/self/root, no comma separating a second mode arg
             assert "," not in args, f"apply_windows_titlebar called with multiple arguments ({args}) in {py_file}"
 
+    # Also verify tools and main.py have no legacy color alias references
+    for root_file in [repo_root / "main.py", repo_root / "build.py"]:
+        if root_file.exists():
+            fc = root_file.read_text(encoding="utf-8")
+            for key in color_key_pattern.findall(fc):
+                assert key in COLORS, f"Undefined color key {key!r} in {root_file}"
+                assert key not in REMOVED_LEGACY_ALIASES, f"Legacy color alias {key!r} in {root_file}"
+    tools_dir = repo_root / "tools"
+    if tools_dir.exists():
+        for tf in tools_dir.rglob("*.py"):
+            fc = tf.read_text(encoding="utf-8")
+            for key in color_key_pattern.findall(fc):
+                assert key in COLORS, f"Undefined color key {key!r} in {tf}"
+                assert key not in REMOVED_LEGACY_ALIASES, f"Legacy color alias {key!r} in {tf}"
+
     assert total_color_refs > 50, f"Expected > 50 COLORS references, found {total_color_refs}"
 
     # 4. Check target files for zero #RRGGBB literals
     target_rel_files = [
         Path("main.py"),
         Path("gui/main_window.py"),
-        Path("gui/components/help_dialog.py"),
         Path("utils/notifications.py"),
-        Path("gui/components/music_search_view.py"),
         Path("gui/components/my_music_view.py"),
+        Path("gui/components/settings_view.py"),
+        Path("gui/components/parser_workbench_view.py"),
     ]
 
     for rel_path in target_rel_files:
@@ -274,8 +284,6 @@ def test_icons_glyphs_and_variants():
     total_name_refs = 0
 
     for py_file in src_dir.rglob("*.py"):
-        if py_file.name in ("download_options.py", "download_queue.py", "progress_display.py", "simple_url_input.py", "video_preview.py"):
-            continue
         content = py_file.read_text(encoding="utf-8")
         variants = variant_pattern.findall(content)
         total_variant_refs += len(variants)

@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-yt-dlp CLI wrapper - UTF-8 safe subprocess calls for search, metadata, and MP3 download,
+yt-dlp CLI wrapper - UTF-8 safe subprocess calls for search, metadata, and audio download,
 with rich structured logging and warning/error preservation.
 """
 

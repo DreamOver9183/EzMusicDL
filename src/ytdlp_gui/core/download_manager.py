@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-Download Manager - Pure MP3 queue manager with portable persistence,
+Download Manager - Music queue manager with portable persistence,
 smart fallback error preservation, and detailed diagnostics logging.
 """
 
@@ -104,7 +104,7 @@ class DownloadItem:
 
 
 class DownloadManager:
-    """Pure MP3 download manager."""
+    """Music download manager."""
 
     def __init__(self, settings_manager):
         self.logger = logging.getLogger(__name__)

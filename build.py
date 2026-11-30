@@ -6,14 +6,16 @@ Supports --zip to produce EasyMusicDL-v<version>-win64-portable.zip and .sha256.
 """
 
 import argparse
+import fnmatch
 import hashlib
+import os
+from pathlib import Path
 import platform
 import re
 import shutil
 import subprocess
 import sys
-from pathlib import Path
-from typing import Tuple
+from typing import List, Tuple, Union
 import zipfile
 
 APP_NAME = "EasyMusicDL"
@@ -25,7 +27,9 @@ EXCLUDED_BIN_FILES = frozenset({"yt-dlp.exe", "ffmpeg.exe", "ffprobe.exe", "deno
 
 def read_app_version() -> str:
     """Read single-source version string from src/ytdlp_gui/__init__.py."""
-    init_file = Path("src") / "ytdlp_gui" / "__init__.py"
+    init_file = Path(__file__).resolve().parent / "src" / "ytdlp_gui" / "__init__.py"
+    if not init_file.exists():
+        init_file = Path("src") / "ytdlp_gui" / "__init__.py"
     if init_file.exists():
         content = init_file.read_text(encoding="utf-8", errors="replace")
         m = re.search(r'__version__\s*=\s*["\']([^"\']+)["\']', content)
@@ -37,16 +41,164 @@ def read_app_version() -> str:
 APP_VERSION = read_app_version()
 
 
-def clean_build():
-    """Clean previous build artifacts."""
+def get_hidden_imports() -> List[str]:
+    """Return complete list of hidden imports for PyInstaller packaging."""
+    return [
+        "customtkinter",
+        "darkdetect",
+        "PIL._tkinter_finder",
+        "tkinter",
+        "tkinter.ttk",
+        "sqlite3",
+        "json",
+        "threading",
+        "queue",
+        "logging.handlers",
+        "packaging",
+        "packaging.version",
+        "requests",
+        "ytdlp_gui",
+        "ytdlp_gui.main",
+        "ytdlp_gui.core",
+        "ytdlp_gui.core.audio_formats",
+        "ytdlp_gui.core.binary_manager",
+        "ytdlp_gui.core.cookie_manager",
+        "ytdlp_gui.core.cookie_status",
+        "ytdlp_gui.core.download_manager",
+        "ytdlp_gui.core.history_manager",
+        "ytdlp_gui.core.info_fetcher",
+        "ytdlp_gui.core.input_classifier",
+        "ytdlp_gui.core.process_tracker",
+        "ytdlp_gui.core.settings_manager",
+        "ytdlp_gui.core.task_files",
+        "ytdlp_gui.core.update_checker",
+        "ytdlp_gui.core.ytdlp_wrapper",
+        "ytdlp_gui.gui",
+        "ytdlp_gui.gui.icons",
+        "ytdlp_gui.gui.library_controller",
+        "ytdlp_gui.gui.library_model",
+        "ytdlp_gui.gui.main_window",
+        "ytdlp_gui.gui.queue_view_model",
+        "ytdlp_gui.gui.settings_controller",
+        "ytdlp_gui.gui.theme",
+        "ytdlp_gui.gui.thumbnail_loader",
+        "ytdlp_gui.gui.ui_event_bridge",
+        "ytdlp_gui.gui.window_geometry",
+        "ytdlp_gui.gui.workbench_controller",
+        "ytdlp_gui.gui.components",
+        "ytdlp_gui.gui.components.batch_dialog",
+        "ytdlp_gui.gui.components.my_music_view",
+        "ytdlp_gui.gui.components.parser_workbench_view",
+        "ytdlp_gui.gui.components.queue_card",
+        "ytdlp_gui.gui.components.queue_panel",
+        "ytdlp_gui.gui.components.queue_view",
+        "ytdlp_gui.gui.components.settings_view",
+        "ytdlp_gui.gui.components.sidebar_nav",
+        "ytdlp_gui.gui.components.status_bar",
+        "ytdlp_gui.utils",
+        "ytdlp_gui.utils.error_translations",
+        "ytdlp_gui.utils.logger",
+        "ytdlp_gui.utils.notifications",
+        "ytdlp_gui.utils.paths",
+        "ytdlp_gui.utils.shell_actions",
+    ]
+
+
+def _is_reparse_or_link_path(path: Path) -> bool:
+    try:
+        if path.is_symlink() or os.path.islink(path):
+            return True
+        st = os.lstat(path)
+        attrs = getattr(st, "st_file_attributes", 0)
+        if attrs & 0x0400:  # FILE_ATTRIBUTE_REPARSE_POINT
+            return True
+        return False
+    except OSError:
+        return True
+
+
+def _safe_remove_tree(dir_path: Path) -> None:
+    """Safely remove directory tree without following symlinks or junctions."""
+    if _is_reparse_or_link_path(dir_path):
+        raise RuntimeError(f"拒絕刪除符號連結或 Junction 資料夾: {dir_path}")
+
+    with os.scandir(dir_path) as it:
+        for entry in it:
+            try:
+                is_link = False
+                if entry.is_symlink():
+                    is_link = True
+                else:
+                    st = entry.stat(follow_symlinks=False)
+                    if getattr(st, "st_file_attributes", 0) & 0x0400:
+                        is_link = True
+            except OSError:
+                is_link = True
+
+            entry_path = Path(entry.path)
+            if is_link:
+                try:
+                    os.rmdir(entry.path)
+                except OSError:
+                    os.unlink(entry.path)
+            elif entry.is_dir():
+                _safe_remove_tree(entry_path)
+            else:
+                entry_path.unlink()
+    dir_path.rmdir()
+
+
+def clean_build(
+    build_dir: Union[str, Path] = BUILD_DIR,
+    dist_dir: Union[str, Path] = DIST_DIR,
+    version: str = APP_VERSION,
+    spec_path: Union[str, Path] = Path(f"{APP_NAME}.spec"),
+) -> None:
+    """Clean previous build artifacts preserving unrelated files in dist."""
+    build_dir = Path(build_dir)
+    dist_dir = Path(dist_dir)
+    spec_path = Path(spec_path)
+
     print("Cleaning previous build artifacts...")
-    for dir_path in [BUILD_DIR, DIST_DIR]:
-        if dir_path.exists():
-            shutil.rmtree(dir_path)
-            print(f"   Removed {dir_path}")
-    for spec_file in Path(".").glob("*.spec"):
-        spec_file.unlink()
-        print(f"   Removed {spec_file}")
+
+    # 1. Clean build_dir
+    if build_dir.exists() or os.path.lexists(build_dir):
+        if _is_reparse_or_link_path(build_dir):
+            raise RuntimeError(f"拒絕刪除符號連結或 Junction 資料夾: {build_dir}")
+        if build_dir.is_dir():
+            _safe_remove_tree(build_dir)
+            print(f"   Removed {build_dir}")
+        else:
+            build_dir.unlink()
+            print(f"   Removed {build_dir}")
+
+    # 2. Clean dist_dir/EasyMusicDL/
+    app_dist_dir = dist_dir / APP_NAME
+    if app_dist_dir.exists() or os.path.lexists(app_dist_dir):
+        if _is_reparse_or_link_path(app_dist_dir):
+            raise RuntimeError(f"拒絕刪除符號連結或 Junction 資料夾: {app_dist_dir}")
+        if app_dist_dir.is_dir():
+            _safe_remove_tree(app_dist_dir)
+            print(f"   Removed {app_dist_dir}")
+        else:
+            app_dist_dir.unlink()
+            print(f"   Removed {app_dist_dir}")
+
+    # 3. Clean this version's zip and .sha256
+    zip_target = dist_dir / f"{APP_NAME}-v{version}-win64-portable.zip"
+    if zip_target.exists() or os.path.lexists(zip_target):
+        zip_target.unlink()
+        print(f"   Removed {zip_target}")
+
+    sha_target = dist_dir / f"{APP_NAME}-v{version}-win64-portable.zip.sha256"
+    if sha_target.exists() or os.path.lexists(sha_target):
+        sha_target.unlink()
+        print(f"   Removed {sha_target}")
+
+    # 4. Clean spec_path (only the designated spec, not other *.spec)
+    if spec_path.exists() or os.path.lexists(spec_path):
+        spec_path.unlink()
+        print(f"   Removed {spec_path}")
 
 
 def check_dependencies() -> bool:
@@ -79,41 +231,7 @@ def create_pyinstaller_spec() -> Path:
     """Create PyInstaller --onedir spec file."""
     print("Creating PyInstaller --onedir spec file...")
 
-    hidden_imports = [
-        "customtkinter",
-        "darkdetect",
-        "PIL._tkinter_finder",
-        "tkinter",
-        "tkinter.ttk",
-        "sqlite3",
-        "json",
-        "threading",
-        "queue",
-        "logging.handlers",
-        "packaging",
-        "packaging.version",
-        "requests",
-        "ytdlp_gui",
-        "ytdlp_gui.main",
-        "ytdlp_gui.core.binary_manager",
-        "ytdlp_gui.core.cookie_manager",
-        "ytdlp_gui.core.download_manager",
-        "ytdlp_gui.core.history_manager",
-        "ytdlp_gui.core.process_tracker",
-        "ytdlp_gui.core.settings_manager",
-        "ytdlp_gui.core.update_checker",
-        "ytdlp_gui.core.ytdlp_wrapper",
-        "ytdlp_gui.gui.theme",
-        "ytdlp_gui.gui.icons",
-        "ytdlp_gui.gui.main_window",
-        "ytdlp_gui.gui.components.music_search_view",
-        "ytdlp_gui.gui.components.my_music_view",
-        "ytdlp_gui.gui.components.help_dialog",
-        "ytdlp_gui.utils.error_translations",
-        "ytdlp_gui.utils.logger",
-        "ytdlp_gui.utils.notifications",
-        "ytdlp_gui.utils.paths",
-    ]
+    hidden_imports = get_hidden_imports()
 
     datas = []
     if ASSETS_DIR.exists():
@@ -205,6 +323,7 @@ def build_executable(spec_file: Path) -> bool:
 
 def write_portable_helpers(package_dir: Path) -> None:
     """Generate desktop shortcut creator batch script and Traditional Chinese guide."""
+    package_dir = Path(package_dir)
     package_dir.mkdir(parents=True, exist_ok=True)
     for sub in ("bin", "data", "logs"):
         (package_dir / sub).mkdir(exist_ok=True)
@@ -235,29 +354,31 @@ def write_portable_helpers(package_dir: Path) -> None:
 
     readme_txt = (
         "====================================================\n"
-        "  音樂下載工具（純 MP3 綠色免安裝版）使用說明\n"
+        "  音樂下載工具（免安裝版）使用說明\n"
         "====================================================\n\n"
         "1. 第一次使用\n"
-        "   - 整個資料夾複製到電腦任意位置（或隨身碟）即可使用，無需安裝。\n"
-        "   - 可雙擊「建立桌面捷徑.bat」，在桌面建立「音樂下載工具」捷徑。\n"
-        "   - 開啟「EasyMusicDL.exe」後，程式會自動執行三階段啟動檢查：\n"
-        "       步驟 1/3：檢查環境與引擎更新\n"
-        "       步驟 2/3：下載或更新必要元件（yt-dlp / FFmpeg / Deno）\n"
-        "       步驟 3/3：二次檢查與驗證環境\n\n"
-        "2. 下載歌曲\n"
-        "   - 輸入歌名或貼上 YouTube 網址，按「搜尋」。\n"
-        "   - 點擊歌曲右側「下載 MP3」，完成後自動存至系統「下載 (Downloads)」資料夾。\n\n"
-        "3. 應用程式更新與設定修復\n"
-        "   - 程式會自動檢查免安裝版更新，也可點右上角「設定與修復 → 檢查應用程式更新」\n"
-        "     直接下載並更新；更新過程會保留 bin / data / logs 與已下載音樂。\n"
-        "   - 若遇到無法下載，可於「設定與修復」執行「檢查並更新下載引擎」，\n"
-        "     或點「複製診斷紀錄」協助排查。\n"
+        "   - 將整個資料夾解壓縮或複製到電腦任意位置即可使用，無需安裝。\n"
+        "   - 可執行「建立桌面捷徑.bat」，在桌面建立「音樂下載工具」捷徑。\n"
+        "   - 開啟「EasyMusicDL.exe」後，程式會自動檢查並就緒必要引擎元件。\n\n"
+        "2. 下載音樂\n"
+        "   - 在「網址解析」頁輸入歌名搜尋，或貼上 YouTube 單曲、播放清單連結。\n"
+        "   - 格式支援 MP3 320k、M4A、OPUS，可勾選嵌入專輯封面，確認後加入下載佇列。\n"
+        "   - 切換至「下載佇列」頁可查看下載進度、重試或清除項目。\n"
+        "   - 下載完成的歌曲自動存至音樂存檔資料夾（預設為 Windows 下載資料夾）。\n\n"
+        "3. 我的音樂與管理\n"
+        "   - 在「我的音樂」頁可瀏覽已下載的歌曲，以系統預設播放器開啟或開啟所在資料夾。\n\n"
+        "4. 系統設定與維護\n"
+        "   - 在「系統設定」頁可自訂同時下載上限、預設音訊格式與存檔資料夾。\n"
+        "   - 若遇到下載異常，可於「系統設定」頁點擊「檢查並更新下載引擎」。\n"
+        "   - 可點擊「檢查應用程式更新」確認是否有新版本，或點擊「複製診斷紀錄」排查問題。\n"
     )
     (package_dir / "使用說明.txt").write_text(readme_txt, encoding="utf-8")
 
 
 def create_portable_zip(package_dir: Path, version: str, out_dir: Path = DIST_DIR) -> Tuple[Path, Path]:
     """Package portable --onedir folder into a release zip and matching .sha256 file."""
+    package_dir = Path(package_dir)
+    out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     zip_name = f"{APP_NAME}-v{version}-win64-portable.zip"
     zip_path = out_dir / zip_name
@@ -268,12 +389,35 @@ def create_portable_zip(package_dir: Path, version: str, out_dir: Path = DIST_DI
             info = zipfile.ZipInfo(f"{APP_NAME}/{empty_sub}/")
             zf.writestr(info, b"")
 
-        for item in sorted(package_dir.rglob("*")):
+        collected_items: List[Path] = []
+
+        def _collect_dir(current_dir: Path) -> None:
+            try:
+                with os.scandir(current_dir) as it:
+                    for entry in it:
+                        entry_path = Path(entry.path)
+                        if _is_reparse_or_link_path(entry_path):
+                            continue
+                        try:
+                            if entry.is_dir():
+                                collected_items.append(entry_path)
+                                _collect_dir(entry_path)
+                            else:
+                                collected_items.append(entry_path)
+                        except OSError:
+                            continue
+            except OSError:
+                pass
+
+        _collect_dir(package_dir)
+
+        for item in sorted(collected_items):
             rel = item.relative_to(package_dir)
-            top = rel.parts[0]
-            if top in ("data", "logs", ".update_backup") or item.name == "cookies.txt":
+            top = rel.parts[0].lower()
+            name_lower = item.name.lower()
+            if top in ("data", "logs", ".update_backup") or fnmatch.fnmatch(name_lower, "*cookie*.txt"):
                 continue
-            if top == "bin" and item.name.lower() in EXCLUDED_BIN_FILES:
+            if top == "bin" and name_lower in EXCLUDED_BIN_FILES:
                 continue
             if item.is_dir():
                 if top == "bin":

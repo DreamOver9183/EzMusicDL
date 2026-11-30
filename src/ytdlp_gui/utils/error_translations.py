@@ -68,7 +68,7 @@ ERROR_RULES: List[_ErrorRule] = [
         ),
         title="YouTube 觸發防機器人驗證",
         detail="YouTube 將目前連線環境判定為自動化流量而暫時擋下（這通常是網路風控，不一定代表影片有年齡限制）。",
-        suggestion="常見於使用 VPN、公司/學校/公共 Wi-Fi、電信共用 IPv6 或短時間頻繁操作；建議先關閉 VPN 或切換網路後再試，必要時可點右上角「設定與修復 → 複製診斷紀錄」協助排查。",
+        suggestion="常見於使用 VPN、公司/學校/公共 Wi-Fi、電信共用 IPv6 或短時間頻繁操作；建議先關閉 VPN 或切換網路後再試，必要時可至「系統設定」頁點擊「複製診斷紀錄」協助排查。",
     ),
     _rule(
         code="YT_AGE_RESTRICTED",
@@ -109,7 +109,7 @@ ERROR_RULES: List[_ErrorRule] = [
         ),
         title="YouTube 要求登入驗證",
         detail="YouTube 要求登入帳號後才能讀取這支影片的串流資訊。",
-        suggestion="若為公開歌曲但仍出現此訊息，可能是目前 IP 被暫時限制或引擎過舊，請先點右上角「設定與修復 → 檢查並更新下載引擎」，或切換網路後重試。",
+        suggestion="若為公開歌曲但仍出現此訊息，可能是目前 IP 被暫時限制或引擎過舊，請先至「系統設定」頁點擊「檢查並更新下載引擎」，或切換網路後重試。",
     ),
     _rule(
         code="COOKIE_DB_LOCKED",
@@ -125,7 +125,7 @@ ERROR_RULES: List[_ErrorRule] = [
         pattern=r"failed to decrypt with DPAPI|app_bound_encrypted_key|\bDPAPI\b",
         title="無法解密瀏覽器 Cookie（Windows DPAPI）",
         detail="新版 Chrome／Edge 在 Windows 啟用了應用程式綁定加密，外部工具無法直接解密本機 Cookie。",
-        suggestion="一般公開歌曲不需登入即可下載；若確定需要登入才能下載的影片，請改用 Firefox 登入或匯出 cookies.txt，詳情可點右上角「設定與修復 → 複製診斷紀錄」排查。",
+        suggestion="一般公開歌曲不需登入即可下載；若確定需要登入才能下載的影片，請改用 Firefox 登入或匯出 cookies.txt，詳情可至「系統設定」頁點擊「複製診斷紀錄」排查。",
     ),
     _rule(
         code="COOKIE_DB_NOT_FOUND",
@@ -189,7 +189,7 @@ ERROR_RULES: List[_ErrorRule] = [
         category="youtube",
         pattern=r"DRM protected|This video is DRM|licenseInfos",
         title="影片受 DRM 數位版權保護",
-        detail="此內容採用 DRM 加密串流保護，依技術與版權規範無法解密或轉存為 MP3。",
+        detail="此內容採用 DRM 加密串流保護，依技術與版權規範無法解密或轉換音訊格式。",
         suggestion="請改搜尋同一首歌曲的非加密公開版本。",
     ),
     _rule(
@@ -210,7 +210,7 @@ ERROR_RULES: List[_ErrorRule] = [
         ),
         title="YouTube 拒絕存取串流（HTTP 403/401）",
         detail="YouTube 拒絕了此次串流下載請求，常見原因為下載引擎過舊、簽章變更或網路 IP 遭擋。",
-        suggestion="請點右上角「設定與修復 → 檢查並更新下載引擎」更新 yt-dlp 後重試；若仍發生請檢查網路或 VPN。",
+        suggestion="請至「系統設定」頁點擊「檢查並更新下載引擎」更新 yt-dlp 後重試；若仍發生請檢查網路或 VPN。",
     ),
     _rule(
         code="YT_EXTRACT_FAIL",
@@ -222,7 +222,7 @@ ERROR_RULES: List[_ErrorRule] = [
         ),
         title="無法解析影片音訊格式",
         detail="YouTube 網頁結構或播放器驗證已變更，或 JS 挑戰解析失敗，導致找不到可用音訊串流。",
-        suggestion="請點右上角「設定與修復 → 檢查並更新下載引擎」確保 yt-dlp 與 Deno 為最新狀態後再試。",
+        suggestion="請至「系統設定」頁點擊「檢查並更新下載引擎」確保 yt-dlp 與 Deno 為最新狀態後再試。",
     ),
     _rule(
         code="YT_FORMAT_UNAVAILABLE",
@@ -230,7 +230,7 @@ ERROR_RULES: List[_ErrorRule] = [
         pattern=r"requested format(?: is)? not available",
         title="找不到可用的音訊格式",
         detail="這支影片目前沒有提供符合條件的可下載音訊串流。",
-        suggestion="請先點右上角「設定與修復 → 檢查並更新下載引擎」，或改選搜尋列表中的其他版本。",
+        suggestion="請先至「系統設定」頁點擊「檢查並更新下載引擎」，或改選搜尋列表中的其他版本。",
     ),
     _rule(
         code="YT_HLS_FAIL",
@@ -246,23 +246,23 @@ ERROR_RULES: List[_ErrorRule] = [
         pattern=r"No supported JavaScript runtime|deno.*not found|JS challenge",
         title="缺少 JS 解析輔助元件（Deno）",
         detail="找不到可用的 JavaScript 執行環境（Deno），部分 YouTube 影片簽章將無法解開。",
-        suggestion="請點右上角「設定與修復 → 檢查並更新下載引擎」，系統會自動補齊 Deno 元件。",
+        suggestion="請至「系統設定」頁點擊「檢查並更新下載引擎」，系統會自動補齊 Deno 元件。",
     ),
     _rule(
         code="FFMPEG_MISSING",
         category="engine",
         pattern=r"ffprobe.*not found|ffmpeg.*not found|avconv.*not found|Postprocessing: ffprobe",
         title="缺少音訊轉檔元件（FFmpeg）",
-        detail="找不到 FFmpeg 或 FFprobe 執行檔，無法將下載的音訊轉存為 MP3。",
-        suggestion="請點右上角「設定與修復 → 檢查並更新下載引擎」自動下載並驗證 FFmpeg。",
+        detail="找不到 FFmpeg 或 FFprobe 執行檔，無法將下載的音訊轉換音訊格式。",
+        suggestion="請至「系統設定」頁點擊「檢查並更新下載引擎」自動下載並驗證 FFmpeg。",
     ),
     _rule(
         code="FFMPEG_CONVERT_FAIL",
         category="engine",
         pattern=r"Postprocessing:|ffmpeg exited with code|Error converting|Audio conversion failed|mutagen",
-        title="MP3 轉檔或標籤寫入失敗",
+        title="音訊轉檔或標籤寫入失敗",
         detail="音訊已下載但 FFmpeg 轉檔或寫入歌曲資訊時發生錯誤（可能為檔案受損或空間不足）。",
-        suggestion="請確認磁碟空間足夠且存檔資料夾可寫入，或點右上角「設定與修復 → 複製診斷紀錄」查看詳細輸出。",
+        suggestion="請確認磁碟空間足夠且存檔資料夾可寫入，或至「系統設定」頁點擊「複製診斷紀錄」查看詳細輸出。",
     ),
     _rule(
         code="YTDLP_MISSING",
@@ -270,7 +270,7 @@ ERROR_RULES: List[_ErrorRule] = [
         pattern=r"FileNotFoundError.*yt-dlp|WinError 2.*yt-dlp|'yt-dlp' is not recognized",
         title="找不到下載引擎（yt-dlp）",
         detail="系統找不到 yt-dlp.exe 執行檔，可能被防毒軟體誤刪或尚未完成下載。",
-        suggestion="請點右上角「設定與修復 → 檢查並更新下載引擎」重新下載並驗證引擎。",
+        suggestion="請至「系統設定」頁點擊「檢查並更新下載引擎」重新下載並驗證引擎。",
     ),
     _rule(
         code="YT_SERVER_5XX",
@@ -293,8 +293,8 @@ ERROR_RULES: List[_ErrorRule] = [
         category="filesystem",
         pattern=r"No space left on device|\[Errno 28\]|disk full",
         title="磁碟儲存空間不足",
-        detail="存檔磁碟機已沒有足夠的剩餘空間，無法繼續下載或轉換 MP3。",
-        suggestion="請清理磁碟空間，或點右上角「設定與修復 → 變更資料夾」改存至其他磁碟機。",
+        detail="存檔磁碟機已沒有足夠的剩餘空間，無法繼續下載或轉換音訊格式。",
+        suggestion="請清理磁碟空間，或至「系統設定」頁點擊「變更資料夾」改存至其他磁碟機。",
     ),
     _rule(
         code="DISK_PERMISSION",
@@ -302,7 +302,7 @@ ERROR_RULES: List[_ErrorRule] = [
         pattern=r"Permission denied|\[Errno 13\]|Access is denied|WinError 5|WinError 32",
         title="資料夾或檔案存取遭拒絕",
         detail="無法寫入目標資料夾或檔案正被其他程式（例如音樂播放器、防毒軟體）佔用中。",
-        suggestion="請關閉正在播放該檔案的程式後重試，或至「設定與修復 → 變更資料夾」選擇其他可寫入資料夾。",
+        suggestion="請關閉正在播放該檔案的程式後重試，或至「系統設定」頁點擊「變更資料夾」選擇其他可寫入資料夾。",
     ),
     _rule(
         code="FILENAME_TOO_LONG",
@@ -310,7 +310,7 @@ ERROR_RULES: List[_ErrorRule] = [
         pattern=r"File name too long|\[Errno 36\]|WinError 206|MAX_PATH",
         title="檔案路徑過長",
         detail="存檔資料夾路徑加上歌曲標題超過 Windows 路徑長度上限。",
-        suggestion="請點右上角「設定與修復 → 變更資料夾」改存至較淺層的路徑（例如 D:\\Music）。",
+        suggestion="請至「系統設定」頁點擊「變更資料夾」改存至較淺層的路徑（例如 D:\\Music）。",
     ),
     _rule(
         code="NET_SSL",
@@ -387,7 +387,7 @@ def analyze_error(error: Union[Exception, str, None]) -> TranslatedError:
             category="unknown",
             title="下載失敗",
             detail="作業未完成，但引擎未回傳具體錯誤訊息。",
-            suggestion="請檢查網路連線後再試一次，或點右上角「設定與修復 → 複製診斷紀錄」協助排查。",
+            suggestion="請檢查網路連線後再試一次，或至「系統設定」頁點擊「複製診斷紀錄」協助排查。",
             raw_excerpt="",
         )
 
@@ -407,7 +407,7 @@ def analyze_error(error: Union[Exception, str, None]) -> TranslatedError:
         category="unknown",
         title="發生未分類錯誤",
         detail=f"執行時發生狀況：{excerpt}",
-        suggestion="可點右上角「設定與修復 → 檢查並更新下載引擎」或「複製診斷紀錄」協助排查。",
+        suggestion="可至「系統設定」頁點擊「檢查並更新下載引擎」或「複製診斷紀錄」協助排查。",
         raw_excerpt=excerpt,
     )
 

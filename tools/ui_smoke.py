@@ -13,6 +13,7 @@ import json
 import logging
 import os
 from pathlib import Path
+import platform
 import sys
 import tempfile
 import threading
@@ -690,14 +691,19 @@ def check_behavior_completed_note(app: Any) -> List[Tuple[str, str, str, str]]:
 
 
 def check_behavior_candidate_rows_visible(
-    app: Any, fake_5_candidates: Optional[List[dict]] = None
+    app: Any,
+    fake_5_candidates: Optional[List[dict]] = None,
+    test_dimensions: Optional[List[Tuple[int, int]]] = None,
 ) -> List[Tuple[str, str, str, str]]:
-    """Behavior Check: Candidate list shows >= 3 rows on window resize (1200x760 and 1020x660)."""
+    """Behavior Check: Candidate list shows >= 3 rows on window resize."""
     failures: List[Tuple[str, str, str, str]] = []
 
-    # 1. Premise: On 1200x760, obtain 5 candidates with fake parsers and confirm 5 rows in list
+    if test_dimensions is None:
+        test_dimensions = [(1200, 760), (1020, 660)]
+
+    # 1. Premise: On initial size, obtain 5 candidates with fake parsers and confirm 5 rows in list
     app.show_page("parse")
-    app.root.geometry("1200x760")
+    app.root.geometry(f"{test_dimensions[0][0]}x{test_dimensions[0][1]}")
     _pump_events(app.root, 0.4)
 
     if fake_5_candidates is None:
@@ -760,9 +766,8 @@ def check_behavior_candidate_rows_visible(
         return failures
     assert app.update_banner.winfo_manager() == ""
 
-    # 2. Sequentially in 1200x760 and 1020x660:
+    # 2. Sequentially in test dimensions:
     # Only change window geometry, do NOT resubmit query, do NOT call any internal recalculation method, pump >= 1.0s.
-    test_dimensions = [(1200, 760), (1020, 660)]
     for target_w, target_h in test_dimensions:
         dim_key = f"{target_w}x{target_h}"
         app.root.geometry(dim_key)
@@ -3505,7 +3510,10 @@ def check_behavior_settings_manual_update_check(app: Any) -> List[Tuple[str, str
     return failures
 
 
-def run_smoke_tests(screenshots_dir: Optional[Path] = None) -> int:
+def run_smoke_tests(
+    screenshots_dir: Optional[Path] = None,
+    scale: Optional[float] = None,
+) -> int:
     """Execute full offline smoke verification suite."""
     _start_watchdog(360)
 
@@ -3786,9 +3794,111 @@ def run_smoke_tests(screenshots_dir: Optional[Path] = None) -> int:
         # 5. Instantiate application
         import customtkinter as ctk
         from ytdlp_gui.gui.main_window import YTDLPGUIApp
-        from ytdlp_gui.gui.window_geometry import get_logical_work_area
+        from ytdlp_gui.gui.window_geometry import compute_window_geometry, get_logical_work_area
 
         app = YTDLPGUIApp()
+
+        system_dpi_scaling = 1.0
+        try:
+            system_dpi_scaling = ctk.ScalingTracker.get_window_dpi_scaling(app.root) or 1.0
+        except Exception:
+            system_dpi_scaling = 1.0
+
+        total_checks = 0
+        failures: List[Tuple[str, str, str, str]] = []
+        skipped: List[str] = []
+
+        if scale is not None:
+            target_scale = float(scale)
+            factor = target_scale / (system_dpi_scaling or 1.0)
+            print(f"模擬縮放，未更改系統設定（目標縮放: {target_scale}，系統實際縮放: {system_dpi_scaling}）")
+            ctk.set_widget_scaling(factor)
+            ctk.set_window_scaling(factor)
+            app._apply_initial_geometry()
+            _pump_events(app.root, 0.4)
+        else:
+            print(f"系統實際縮放: {system_dpi_scaling}")
+            _pump_events(app.root, 0.4)
+
+        # Initial window geometry & position verification within work area
+        if platform.system() == "Windows":
+            import ctypes
+            from ctypes import wintypes
+
+            class _SMOKE_RECT(ctypes.Structure):
+                _fields_ = [
+                    ("left", wintypes.LONG),
+                    ("top", wintypes.LONG),
+                    ("right", wintypes.LONG),
+                    ("bottom", wintypes.LONG),
+                ]
+
+            user32 = ctypes.windll.user32
+            work_rect = _SMOKE_RECT()
+            # SPI_GETWORKAREA = 0x0030
+            if user32.SystemParametersInfoW(0x0030, 0, ctypes.byref(work_rect), 0):
+                w_left = int(work_rect.left)
+                w_top = int(work_rect.top)
+                w_right = int(work_rect.right)
+                w_bottom = int(work_rect.bottom)
+                work_w = w_right - w_left
+                work_h = w_bottom - w_top
+
+                cur_win_scaling = 1.0
+                try:
+                    cur_win_scaling = ctk.ScalingTracker.get_window_scaling(app.root) or 1.0
+                except Exception:
+                    cur_win_scaling = 1.0
+
+                min_w_phys = round(1020 * cur_win_scaling)
+                min_h_phys = round(660 * cur_win_scaling)
+
+                if work_w < min_w_phys or work_h < min_h_phys:
+                    reason = (
+                        f"工作區 ({work_w}x{work_h}) 小於視窗最小尺寸 "
+                        f"({min_w_phys}x{min_h_phys})，略過起始視窗位置檢查"
+                    )
+                    skipped.append(reason)
+                    print(f"[SKIPPED] {reason}")
+                else:
+                    total_checks += 1
+                    hwnd = app.root.winfo_id()
+                    top_hwnd = user32.GetAncestor(hwnd, 2) or hwnd
+                    win_rect = _SMOKE_RECT()
+                    if user32.GetWindowRect(top_hwnd, ctypes.byref(win_rect)):
+                        w_t = int(win_rect.top)
+                        w_b = int(win_rect.bottom)
+                        w_l = int(win_rect.left)
+                        w_r = int(win_rect.right)
+
+                        if w_t < w_top - 1:
+                            failures.append((
+                                "起始幾何",
+                                "全域",
+                                "window_position_top",
+                                f"視窗頂端 {w_t} 小於工作區頂端 {w_top} - 1",
+                            ))
+                        if w_b > w_bottom + 1:
+                            failures.append((
+                                "起始幾何",
+                                "全域",
+                                "window_position_bottom",
+                                f"視窗底端 {w_b} 大於工作區底端 {w_bottom} + 1",
+                            ))
+                        if w_l < w_left - 8:
+                            failures.append((
+                                "起始幾何",
+                                "全域",
+                                "window_position_left",
+                                f"視窗左緣 {w_l} 超出工作區左緣 {w_left} 超過 8px",
+                            ))
+                        if w_r > w_right + 8:
+                            failures.append((
+                                "起始幾何",
+                                "全域",
+                                "window_position_right",
+                                f"視窗右緣 {w_r} 超出工作區右緣 {w_right} 超過 8px",
+                            ))
 
         # Item 20: Verify and inject mocks for all settings_view injected points
         for attr_name in [
@@ -3844,12 +3954,14 @@ def run_smoke_tests(screenshots_dir: Optional[Path] = None) -> int:
             scaling = 1.0
 
         work_area = get_logical_work_area(scaling)
+        if work_area:
+            geom = compute_window_geometry(work_area[0], work_area[1])
+        else:
+            geom = compute_window_geometry(0, 0)
 
-        total_checks = 0
-        failures: List[Tuple[str, str, str, str]] = []
-        skipped: List[str] = []
-
-        test_dimensions = [(1200, 760), (1020, 660)]
+        large_dim = (geom.width, geom.height)
+        small_dim = (geom.min_width, geom.min_height)
+        test_dimensions = [large_dim, small_dim]
 
         for target_w, target_h in test_dimensions:
             if work_area is not None:
@@ -4239,7 +4351,7 @@ def run_smoke_tests(screenshots_dir: Optional[Path] = None) -> int:
                                         f"完成佇列卡詳細列空間使用率過低 ({ratio:.1%}) < 70%: req={dt_req_w}px, avail={avail_detail}px",
                                     ))
 
-                    if target_w == 1200 and target_h == 760 and len(cards) >= 3:
+                    if (target_w, target_h) == large_dim and len(cards) >= 3:
                         sc = app.queue_view.queue_list
                         sc_top = sc.winfo_rooty()
                         sc_bottom = sc_top + sc.winfo_height()
@@ -4252,13 +4364,13 @@ def run_smoke_tests(screenshots_dir: Optional[Path] = None) -> int:
                                     dim_key,
                                     page,
                                     f"queue_row_{idx}",
-                                    f"1200x760 下前三列未完整可見 (第 {idx} 列 頂 {c_top}, 底 {c_bottom}, 捲動區 [{sc_top}, {sc_bottom}])",
+                                    f"{dim_key} 下前三列未完整可見 (第 {idx} 列 頂 {c_top}, 底 {c_bottom}, 捲動區 [{sc_top}, {sc_bottom}])",
                                 ))
 
                 if page == "library":
                     rows = app.library_view._row_widgets
-                    # Check first 3 rows in list viewport on 1200x760
-                    if target_w == 1200 and target_h == 760 and len(rows) >= 3:
+                    # Check first 3 rows in list viewport on large_dim
+                    if (target_w, target_h) == large_dim and len(rows) >= 3:
                         sc = app.library_view.list_scroll
                         sc_top = sc.winfo_rooty()
                         sc_bottom = sc_top + sc.winfo_height()
@@ -4271,7 +4383,7 @@ def run_smoke_tests(screenshots_dir: Optional[Path] = None) -> int:
                                     dim_key,
                                     page,
                                     f"track_row_{idx}",
-                                    f"1200x760 下前三列未完整可見 (第 {idx} 列 頂 {r_top}, 底 {r_bottom}, 捲動區 [{sc_top}, {sc_bottom}])",
+                                    f"{dim_key} 下前三列未完整可見 (第 {idx} 列 頂 {r_top}, 底 {r_bottom}, 捲動區 [{sc_top}, {sc_bottom}])",
                                 ))
 
                     # Check truncation for long title track row
@@ -4621,7 +4733,7 @@ def run_smoke_tests(screenshots_dir: Optional[Path] = None) -> int:
 
         # M8 Behavior Check: Candidate list shows >= 3 rows on window resize
         total_checks += 2
-        m8_f_rows = check_behavior_candidate_rows_visible(app, fake_5_candidates)
+        m8_f_rows = check_behavior_candidate_rows_visible(app, fake_5_candidates, test_dimensions=test_dimensions)
         failures.extend(m8_f_rows)
 
         # M9 Behavior Check 1: Filter capsules counts and filtering
@@ -4868,10 +4980,17 @@ def main() -> int:
         default=None,
         help="Optional directory to save captured window screenshots",
     )
+    parser.add_argument(
+        "--scale",
+        type=float,
+        choices=[1.0, 1.25, 1.5],
+        default=None,
+        help="Simulate DPI scaling (1.0, 1.25, 1.5) without changing system settings",
+    )
     args = parser.parse_args()
 
     shots_dir = Path(args.screenshots).resolve() if args.screenshots else None
-    return run_smoke_tests(shots_dir)
+    return run_smoke_tests(shots_dir, scale=args.scale)
 
 
 if __name__ == "__main__":

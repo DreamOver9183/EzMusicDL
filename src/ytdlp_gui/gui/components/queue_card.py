@@ -390,8 +390,13 @@ class QueueCard(ctk.CTkFrame):
         if self._raw_note:
             badge_w = self.format_badge.winfo_reqwidth() + int(6 * scaling)
             status_w = self.status_label.winfo_reqwidth() + int(6 * scaling)
-            avail_row1_left = max(20, card_w - int(86 * scaling) - int(140 * scaling))
-            avail_note = max(0, avail_row1_left - badge_w - status_w)
+            row1_action_w = 0
+            if self.action_frame.winfo_manager():
+                row1_action_w = self.action_frame.winfo_reqwidth()
+            row1_right = max(self.stat_frame.winfo_reqwidth(), row1_action_w) + int(12 * scaling)
+            avail_row1_left = max(20, card_w - int(86 * scaling) - row1_right - int(8 * scaling))
+            # note_label is packed with 4px of right padding; keep a matching margin
+            avail_note = max(0, avail_row1_left - badge_w - status_w - int(8 * scaling))
             measure_note = scaled_measure(self, self._note_font)
             fitted_note = fit_text(self._raw_note, avail_note, measure_note)
             note_color = "danger_text" if self.model.status_key == "failed" else "text_muted"

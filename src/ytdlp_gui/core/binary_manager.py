@@ -526,7 +526,7 @@ def update_ytdlp(is_busy: Optional[Callable[[], bool]] = None) -> None:
 
 
 def get_engine_status() -> Dict[str, str]:
-    """Return current verified status strings of portable tools for the Help dialog."""
+    """Return current verified status strings of portable tools for the Settings page."""
     bin_dir = get_bin_dir()
     ytdlp_ver = _run_version_cmd(bin_dir / "yt-dlp.exe", "--version")
     ffmpeg_raw = _run_version_cmd(bin_dir / "ffmpeg.exe", "-version")

@@ -11,7 +11,9 @@ import pytest
 from ytdlp_gui.gui.window_geometry import (
     WindowGeometry,
     compute_window_geometry,
+    compute_window_position,
     get_logical_work_area,
+    get_work_area_rect,
 )
 
 
@@ -153,3 +155,105 @@ def test_get_logical_work_area_spi_failure(monkeypatch: pytest.MonkeyPatch):
     res = get_logical_work_area(1.0)
     assert spi_calls == 1
     assert res is None
+
+
+@pytest.mark.parametrize("scale", [1.0, 1.25, 1.5])
+def test_compute_window_position_1920x1020_scales(scale: float):
+    """
+    (0, 0, 1920, 1020) work area at 1.0, 1.25, 1.5 scales:
+    window bottom (y + round((h+40)*s)) <= 1020 and window is centered.
+    """
+    work_rect = (0, 0, 1920, 1020)
+    logical_w = int(1920 / scale)
+    logical_h = int(1020 / scale)
+    geom = compute_window_geometry(logical_w, logical_h)
+    x, y = compute_window_position(work_rect, geom.width, geom.height, scale)
+
+    frame_w = round((geom.width + 16) * scale)
+    frame_h = round((geom.height + 40) * scale)
+
+    # 1. Must fit within bottom boundary <= 1020
+    assert y + frame_h <= 1020
+    assert x + frame_w <= 1920
+
+    # 2. Must be centered
+    expected_x = (1920 - frame_w) // 2
+    expected_y = (1020 - frame_h) // 2
+    assert x == expected_x
+    assert y == expected_y
+
+
+def test_compute_window_position_taskbar_top_or_left():
+    """
+    Work area with taskbar at top or left (non-zero left/top):
+    window positions within work area without covering taskbars.
+    """
+    # Taskbar at top (height 40): left=0, top=40, right=1920, bottom=1080
+    top_taskbar_rect = (0, 40, 1920, 1080)
+    geom_top = compute_window_geometry(1920, 1040)
+    x1, y1 = compute_window_position(top_taskbar_rect, geom_top.width, geom_top.height, 1.0)
+    frame_w1 = round((geom_top.width + 16) * 1.0)
+    frame_h1 = round((geom_top.height + 40) * 1.0)
+    assert x1 >= 0 and y1 >= 40
+    assert x1 + frame_w1 <= 1920
+    assert y1 + frame_h1 <= 1080
+    assert y1 == 40 + (1080 - 40 - frame_h1) // 2
+
+    # Taskbar at left (width 60): left=60, top=0, right=1920, bottom=1080
+    left_taskbar_rect = (60, 0, 1920, 1080)
+    geom_left = compute_window_geometry(1860, 1080)
+    x2, y2 = compute_window_position(left_taskbar_rect, geom_left.width, geom_left.height, 1.0)
+    frame_w2 = round((geom_left.width + 16) * 1.0)
+    frame_h2 = round((geom_left.height + 40) * 1.0)
+    assert x2 >= 60 and y2 >= 0
+    assert x2 + frame_w2 <= 1920
+    assert y2 + frame_h2 <= 1080
+    assert x2 == 60 + (1920 - 60 - frame_w2) // 2
+
+
+def test_compute_window_position_larger_than_work_area():
+    """
+    When window is larger than available work area, it aligns to work area top-left.
+    """
+    # Small work area: left=50, top=60, right=850, bottom=660 (width 800, height 600)
+    small_rect = (50, 60, 850, 660)
+    x, y = compute_window_position(small_rect, 1200, 760, 1.0)
+    assert x == 50
+    assert y == 60
+
+
+def test_get_work_area_rect_behavior(monkeypatch: pytest.MonkeyPatch):
+    """Verify get_work_area_rect returns physical rectangle on Windows and None on failure or non-Windows."""
+    import ctypes
+    from ytdlp_gui.gui import window_geometry
+
+    def fake_spi(action, param, ref, winini):
+        rect = ref._obj
+        rect.left = 10
+        rect.top = 20
+        rect.right = 1910
+        rect.bottom = 1030
+        return 1
+
+    monkeypatch.setattr(window_geometry.platform, "system", lambda: "Windows")
+    monkeypatch.setattr(ctypes.windll.user32, "SystemParametersInfoW", fake_spi)
+
+    res = get_work_area_rect()
+    assert res == (10, 20, 1910, 1030)
+
+    # SPI failure
+    monkeypatch.setattr(ctypes.windll.user32, "SystemParametersInfoW", lambda *args: 0)
+    assert get_work_area_rect() is None
+
+    # Non-Windows
+    monkeypatch.setattr(window_geometry.platform, "system", lambda: "Darwin")
+    assert get_work_area_rect() is None
+
+
+def test_compute_window_position_invalid_scaling():
+    """Verify compute_window_position treats 0, negative, or None scaling as 1.0."""
+    work_rect = (0, 0, 1920, 1020)
+    expected = compute_window_position(work_rect, 1200, 760, 1.0)
+    for bad_scaling in (0, 0.0, -1.0, -0.5, None):
+        res = compute_window_position(work_rect, 1200, 760, bad_scaling)
+        assert res == expected

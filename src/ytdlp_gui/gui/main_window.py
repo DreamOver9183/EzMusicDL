@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-Main GUI window - Native Windows 11 Fluent Dark Shell for Pure MP3 Music Downloading.
+Main GUI window - Native Windows 11 Fluent Dark Shell for Music Downloading.
 Refactored for Milestone M7: Sidebar navigation, 4-page workspace, top banner, and bottom status bar.
 """
 
@@ -26,7 +26,12 @@ from ytdlp_gui.gui.settings_controller import SettingsController
 from ytdlp_gui.gui.theme import COLORS, RADIUS, apply_windows_titlebar, font
 from ytdlp_gui.gui.thumbnail_loader import ThumbnailLoader
 from ytdlp_gui.gui.ui_event_bridge import UiEventBridge
-from ytdlp_gui.gui.window_geometry import compute_window_geometry, get_logical_work_area
+from ytdlp_gui.gui.window_geometry import (
+    compute_window_geometry,
+    compute_window_position,
+    get_logical_work_area,
+    get_work_area_rect,
+)
 from ytdlp_gui.gui.workbench_controller import WorkbenchController
 from ytdlp_gui.utils.logger import flush_logs, get_logger, init_logging
 from ytdlp_gui.utils.notifications import init_notifications
@@ -34,7 +39,7 @@ from ytdlp_gui.utils.paths import get_resource_path
 
 
 class YTDLPGUIApp:
-    """Main pure-MP3 downloader application shell."""
+    """Main music downloader application shell."""
 
     PAGE_KEYS: Tuple[str, ...] = ("parse", "queue", "library", "settings")
 
@@ -105,13 +110,16 @@ class YTDLPGUIApp:
         if not scaling or scaling <= 0:
             scaling = 1.0
 
+        work_rect = get_work_area_rect()
         work_area = get_logical_work_area(scaling)
-        if work_area:
+        if work_area and work_rect:
             geom = compute_window_geometry(work_area[0], work_area[1])
+            x, y = compute_window_position(work_rect, geom.width, geom.height, scaling)
+            self.root.geometry(f"{geom.width}x{geom.height}+{x}+{y}")
         else:
             geom = compute_window_geometry(0, 0)
+            self.root.geometry(f"{geom.width}x{geom.height}")
 
-        self.root.geometry(f"{geom.width}x{geom.height}")
         self.root.minsize(geom.min_width, geom.min_height)
 
     def _setup_ui(self) -> None:
@@ -170,7 +178,7 @@ class YTDLPGUIApp:
             hover_color=COLORS["brand_hover"],
             text_color=COLORS["accent_text"],
             corner_radius=8,
-            command=self._open_help_for_update,
+            command=self._open_update_settings,
         )
         self.update_action_btn.is_primary_action = True
         self.update_action_btn.pack(side="left", padx=(0, 8))
@@ -399,9 +407,6 @@ class YTDLPGUIApp:
             self.download_manager.refresh_cookie_status()
             self.status_bar.set_cookie(self.download_manager.get_cookie_status())
 
-    def _open_help_dialog(self) -> None:
-        self.show_page("settings")
-
     def _start_background_update_check(self) -> None:
         import threading
 
@@ -444,7 +449,7 @@ class YTDLPGUIApp:
         self._update_banner_dismissed = True
         self.update_banner.grid_remove()
 
-    def _open_help_for_update(self) -> None:
+    def _open_update_settings(self) -> None:
         self.show_page("settings")
         self.settings_view.focus_update_card()
 

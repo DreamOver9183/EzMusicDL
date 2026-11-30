@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """
 Settings View - Native Windows 11 Fluent Dark settings, diagnostics, and engine maintenance.
-Embedded 5-card scrollable workspace page replacing HelpDialog and SettingsPlaceholderView.
+Embedded 5-card scrollable workspace page for settings, maintenance, and diagnostics.
 """
 
 import logging
