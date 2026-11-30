@@ -37,7 +37,7 @@ from .task_files import (
 
 _RETRY_KEYWORDS = (
     "sign in",
-    "to confirm you",  # not the "Confirm you are on the latest version" hint of every error
+    "confirm you",
     "not a bot",
     "bot",
     "cookie",

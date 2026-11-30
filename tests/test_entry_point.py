@@ -110,6 +110,10 @@ def fake_pages(report):
     from ytdlp_gui.utils import paths
     report["root"] = str(paths.get_app_root())
     report["cwd"] = os.getcwd()
+    from ytdlp_gui.core.cookie_manager import CookieManager
+    from ytdlp_gui.core.download_manager import DownloadManager
+    report["cookies"] = CookieManager._get_cookie_file_paths(None)
+    report["start"] = [DownloadManager.start(None), DownloadManager._process_queue(None)]
     report["downloads"] = str(paths.get_default_downloads_dir())
     if action != "empty":
         report["pages"]["parse"] = ["hidden widget"] if action == "hidden" else []
@@ -129,7 +133,7 @@ def fake_pages(report):
                 from tkinter import messagebox; messagebox.askyesno("x", "y")
             else:
                 import tkinter; tkinter.Misc.clipboard_append(None, "x")
-        except RuntimeError:
+        except Exception:
             pass
 
 selfcheck._check_pages = fake_pages
@@ -167,8 +171,45 @@ def test_selfcheck_is_isolated_and_fails_on_any_problem(tmp_path, action, code):
     assert result.returncode == code, result.stderr
     report = json.loads(target.read_text(encoding="utf-8"))
     assert report["ok"] is (code == 0)
+    blocked = {
+        "socket": "create_connection",
+        "popen": "Popen",
+        "startfile": "startfile",
+        "dialog": "askyesno",
+        "clipboard": "clipboard_append",
+    }
+    assert report["forbidden"] == ([blocked[action]] if action in blocked else [])
+    assert report["cookies"] == [] and report["start"] == [None, None]
     for key in ("root", "cwd", "downloads"):
         assert "ezdl_selfcheck_" in report[key] and not Path(report[key]).exists()
+
+
+def test_tk_callback_errors_reach_the_report(monkeypatch):
+    from ytdlp_gui import selfcheck
+    from ytdlp_gui.gui import main_window
+
+    class Root:
+        report_callback_exception = None
+
+        def update(self):
+            try:
+                raise ValueError("from a callback")
+            except ValueError as e:
+                self.report_callback_exception(type(e), e, e.__traceback__)
+
+    class App:
+        PAGE_KEYS = ()
+
+        def __init__(self, **kwargs):
+            self.root = Root()
+
+        def on_closing(self):
+            pass
+
+    monkeypatch.setattr(main_window, "YTDLPGUIApp", App)
+    report = {"callback_errors": [], "pages": {}}
+    selfcheck._check_pages(report)
+    assert len(report["callback_errors"]) == 1 and "from a callback" in report["callback_errors"][0]
 
 
 @pytest.mark.network  # opens a real window; needs an interactive desktop

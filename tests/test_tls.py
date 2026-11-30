@@ -1,10 +1,10 @@
 # -*- coding: utf-8 -*-
 """Certificates are always verified; a rejected certificate is retried once with the Windows store (M14)."""
 
-import json
 import subprocess
 import sys
 import threading
+import time
 
 import pytest
 
@@ -19,11 +19,9 @@ CERT_ERROR = (
 )
 
 FAKE = r"""
-import json, pathlib, sys
-log, mode = pathlib.Path(sys.argv[1]), sys.argv[2]
-args = sys.argv[3:]
-with log.open("a", encoding="utf-8") as f:
-    f.write(json.dumps(args) + "\n")
+import json, sys
+mode = sys.argv[1]
+args = sys.argv[2:]
 system = "no-certifi" in args
 if mode == "ok" or (mode == "system_ok" and system):
     if "--print-to-file" not in args:
@@ -40,20 +38,23 @@ sys.exit(1)
 
 @pytest.fixture
 def fake_ytdlp(tmp_path, monkeypatch, original_wrapper_functions):
-    script, log = tmp_path / "fake.py", tmp_path / "calls.txt"
+    script, calls = tmp_path / "fake.py", []
     script.write_text(FAKE, encoding="utf-8")
     state = {"mode": "ok"}
     real_spawn = process_tracker.tracker.spawn
 
     def spawn(cmd, **kwargs):
-        return real_spawn([sys.executable, "-I", str(script), str(log), state["mode"], *cmd[1:]], **kwargs)
+        # Recorded here: several processes appending to one file overwrite each other on Windows
+        proc = real_spawn([sys.executable, "-I", str(script), state["mode"], *cmd[1:]], **kwargs)
+        calls.append(list(cmd[1:]))
+        return proc
 
     monkeypatch.setattr(process_tracker.tracker, "spawn", spawn)
     monkeypatch.setattr(ytdlp_wrapper, "_prefer_system_store", False)
     for name in ("search_youtube", "extract_info", "extract_playlist_entries", "download"):
         monkeypatch.setattr(ytdlp_wrapper, name, getattr(original_wrapper_functions, name))
 
-    state["calls"] = lambda: [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+    state["calls"] = lambda: list(calls)
     return state
 
 
@@ -185,21 +186,25 @@ def _manager_with_every_browser(monkeypatch):
 
 
 def test_untrusted_connection_does_not_read_browser_cookies(fake_ytdlp, monkeypatch):
-    import time
-
     fake_ytdlp["mode"] = "cert"
     manager = _manager_with_every_browser(monkeypatch)
     [item_id] = manager.add_batch_downloads([URL])
     item = manager.get_download_item(item_id)
-    end = time.monotonic() + 20
-    while time.monotonic() < end and (item_id in manager.active_downloads or len(fake_ytdlp["calls"]()) < 4):
-        time.sleep(0.05)
-    time.sleep(0.5)
-    calls = fake_ytdlp["calls"]()
-    # Information and download, each with both certificate sources
-    assert len(calls) == 4 and not [c for c in calls if "--cookies-from-browser" in c]
-    assert item.error_code == "NET_SSL"
-    manager.stop_all_downloads()
+    try:
+        end = time.monotonic() + 30
+        while time.monotonic() < end and (item_id in manager.active_downloads or len(fake_ytdlp["calls"]()) < 4):
+            time.sleep(0.05)
+        time.sleep(0.5)
+        calls = fake_ytdlp["calls"]()
+        # Information and download, each with both certificate sources
+        assert len(calls) == 4 and not [c for c in calls if "--cookies-from-browser" in c]
+        assert item.error_code == "NET_SSL"
+        # The older synchronous path has its own loop over the browsers
+        manager._get_video_info(item)
+        calls = fake_ytdlp["calls"]()
+        assert len(calls) == 6 and not [c for c in calls if "--cookies-from-browser" in c]
+    finally:
+        manager.stop_all_downloads()
 
 
 def test_download_arguments_do_not_touch_verification(monkeypatch, tmp_path):
