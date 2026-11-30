@@ -492,3 +492,37 @@ def test_create_portable_zip_does_not_follow_junction(tmp_path: Path):
         for name in namelist:
             assert "secret_external_file.txt" not in name, f"File from junction target found in zip: {name}"
             assert "junction_linked" not in name, f"Junction directory entry found in zip: {name}"
+
+
+def test_portable_zip_includes_the_license(tmp_path: Path):
+    """MIT requires the copyright notice in every distributed copy (M12)."""
+    build_mod = _load_build_module()
+    package_dir = tmp_path / "dist" / "EasyMusicDL"
+
+    build_mod.write_portable_helpers(package_dir)
+    zip_path, _ = build_mod.create_portable_zip(package_dir, "1.0.0", tmp_path / "dist")
+
+    source = (Path(__file__).resolve().parent.parent / "LICENSE").read_bytes()
+    assert b"Copyright (c)" in source
+    with zipfile.ZipFile(zip_path) as zf:
+        assert zf.read("EasyMusicDL/LICENSE.txt") == source
+
+
+def test_missing_license_fails_the_build(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    build_mod = _load_build_module()
+    monkeypatch.setattr(build_mod, "LICENSE_FILE", tmp_path / "no-such-license")
+
+    with pytest.raises(FileNotFoundError):
+        build_mod.write_portable_helpers(tmp_path / "dist" / "EasyMusicDL")
+
+
+def test_ci_creates_a_draft_release():
+    """A pushed tag must not publish to users before the build is verified (M12)."""
+    workflow = Path(__file__).resolve().parent.parent / ".github" / "workflows" / "build.yml"
+    lines = [line.strip() for line in workflow.read_text(encoding="utf-8").splitlines()]
+    settings = [line for line in lines if not line.startswith("#")]
+
+    assert sum(line.startswith("uses: softprops/action-gh-release@") for line in
+               (item.lstrip("- ") for item in settings)) == 1
+    assert "draft: true" in settings
+    assert not any(line.startswith("generate_release_notes:") for line in settings)

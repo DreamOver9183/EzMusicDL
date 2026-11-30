@@ -19,7 +19,6 @@ import sys
 import tempfile
 import threading
 import time
-import traceback
 from typing import Callable, Dict, List, Optional, Tuple
 import zipfile
 
@@ -30,54 +29,18 @@ from ytdlp_gui import __version__
 from ytdlp_gui.core import process_tracker
 from ytdlp_gui.utils.logger import flush_logs
 from ytdlp_gui.utils.paths import get_app_root as _paths_get_app_root, get_logs_dir, is_dir_writable
+from ytdlp_gui.utils.redaction import error_for_log, redact_credentials, stack_for_log
 
 DEFAULT_GITHUB_REPO = "DreamOver9183/EzMusicDL"
 PRESERVED_NAMES = frozenset({"bin", "data", "logs", "cookies.txt", ".update_backup"})
 _SHA256_RE = re.compile(r"\b([a-fA-F0-9]{64})\b")
-# Greedy up to the last "@" before a path, space or quote, so a password that
-# itself contains "@" is removed entirely.
-_URL_USERINFO_RE = re.compile(r"""://[^/\s'"]+@""")
 
 
 class UpdateVerificationError(RuntimeError):
     """An update package failed verification. The message is shown to the user."""
 
 
-_OMITTED = "(內容可能含帳號密碼，已省略)"
 _UNREADABLE_RESPONSE = "無法解析更新伺服器的回應，請稍後再試。"
-
-
-def redact_credentials(text: str) -> str:
-    """
-    Replace URL user info (proxy user name and password) with ``***``.
-    A malformed proxy URL (no scheme, or a password with "/", a quote or a space)
-    does not have that shape, so any other "@" drops the whole text.
-    """
-    redacted = _URL_USERINFO_RE.sub("://***@", str(text))
-    if redacted.count("@") != redacted.count("://***@"):
-        return _OMITTED
-    return redacted
-
-
-def _error_for_log(exc: BaseException) -> str:
-    """Exception text that is safe to write to the log."""
-    # URL parsing errors echo the rejected URL, which may be only part of it.
-    # Encoding errors (proxy auth with non latin-1 text) name the failing character.
-    if isinstance(
-        exc,
-        (requests.exceptions.InvalidURL, requests.exceptions.InvalidSchema, UnicodeError),
-    ):
-        return _OMITTED
-    return redact_credentials(exc)
-
-
-def _stack_for_log(exc: BaseException) -> str:
-    """
-    Stack frames without any exception message. ``exc_info`` is not used here:
-    it writes the message and, through the error log format, the repr of the
-    exception, either of which can contain the proxy URL.
-    """
-    return "".join(traceback.format_tb(exc.__traceback__)).rstrip()
 
 
 def _prepare_error_message(exc: BaseException) -> str:
@@ -368,7 +331,7 @@ class UpdateChecker:
                 "[UPDATE] 檢查更新失敗 (elapsed=%dms): %s: %s",
                 elapsed_ms,
                 type(e).__name__,
-                _error_for_log(e),
+                error_for_log(e),
             )
             if cached is not None:
                 return {**cached, "from_cache": True}
@@ -388,7 +351,7 @@ class UpdateChecker:
             self.logger.warning(
                 "[UPDATE] 解析更新回應失敗: %s: %s",
                 type(e).__name__,
-                _error_for_log(e),
+                error_for_log(e),
             )
             return {
                 "available": False,
@@ -604,8 +567,8 @@ class UpdateChecker:
             self.logger.error(
                 "[UPDATE] 準備更新檔失敗: %s: %s\n%s",
                 type(e).__name__,
-                _error_for_log(e),
-                _stack_for_log(e),
+                error_for_log(e),
+                stack_for_log(e),
             )
             shutil.rmtree(staging_dir, ignore_errors=True)
             return {"ok": False, "error": _prepare_error_message(e)}

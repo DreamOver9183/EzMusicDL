@@ -27,6 +27,7 @@ from ytdlp_gui.utils.paths import (
     get_logs_dir,
     is_dir_writable,
 )
+from ytdlp_gui.utils.redaction import error_for_log, stack_for_log
 
 logger = logging.getLogger(__name__)
 
@@ -204,7 +205,11 @@ def fetch_latest_ytdlp_tag(timeout: int = 6) -> Optional[str]:
         tag = (resp.json().get("tag_name") or "").strip().lstrip("v")
         return tag or None
     except Exception as e:
-        logger.warning("檢查 yt-dlp 最新版本失敗（可能離線或 GitHub 忙碌）: %s", e)
+        logger.warning(
+            "檢查 yt-dlp 最新版本失敗（可能離線或 GitHub 忙碌）: %s: %s",
+            type(e).__name__,
+            error_for_log(e),
+        )
         return None
 
 
@@ -258,7 +263,13 @@ def _download_and_extract_ffmpeg(bin_dir: Path, report_fn: Callable[[str, int], 
             report_fn("FFmpeg 下載完成", 72)
             return True
         except Exception as e:
-            logger.warning("從 %s 下載 FFmpeg 失敗: %s", source, e, exc_info=True)
+            logger.warning(
+                "從 %s 下載 FFmpeg 失敗: %s: %s\n%s",
+                source,
+                type(e).__name__,
+                error_for_log(e),
+                stack_for_log(e),
+            )
             zip_path.unlink(missing_ok=True)
             for path in created:
                 path.unlink(missing_ok=True)
@@ -285,7 +296,12 @@ def _download_and_extract_deno(bin_dir: Path, report_fn: Callable[[str, int], No
             report_fn("Deno 輔助元件準備完成", 78)
             return True
     except Exception as e:
-        logger.warning("Deno 下載失敗（不影響基本功能）: %s", e, exc_info=True)
+        logger.warning(
+            "Deno 下載失敗（不影響基本功能）: %s: %s\n%s",
+            type(e).__name__,
+            error_for_log(e),
+            stack_for_log(e),
+        )
         zip_path.unlink(missing_ok=True)
         deno_path.unlink(missing_ok=True)
     return False
@@ -385,9 +401,17 @@ def run_environment_bootstrap(
                         updated_ok = True
                         break
                     except Exception as pe:
-                        logger.warning("儲存待更新 yt-dlp 失敗: %s", pe)
+                        logger.warning(
+                            "儲存待更新 yt-dlp 失敗: %s: %s", type(pe).__name__, error_for_log(pe)
+                        )
                 except Exception as e:
-                    logger.warning("下載 yt-dlp (%s) 失敗: %s", src_name, e, exc_info=True)
+                    logger.warning(
+                        "下載 yt-dlp (%s) 失敗: %s: %s\n%s",
+                        src_name,
+                        type(e).__name__,
+                        error_for_log(e),
+                        stack_for_log(e),
+                    )
             if not updated_ok and cur_ytdlp_ver is not None:
                 emit(2, s2, "更新下載失敗，保留現有可用的 yt-dlp 版本繼續", 45)
         else:
@@ -522,7 +546,7 @@ def update_ytdlp(is_busy: Optional[Callable[[], bool]] = None) -> None:
             except Exception:
                 continue
     except Exception as e:
-        logger.debug("背景更新 yt-dlp 略過: %s", e)
+        logger.debug("背景更新 yt-dlp 略過: %s: %s", type(e).__name__, error_for_log(e))
 
 
 def get_engine_status() -> Dict[str, str]:

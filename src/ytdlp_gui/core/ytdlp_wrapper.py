@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 
 from ytdlp_gui.utils.error_translations import analyze_error
+from ytdlp_gui.utils.redaction import scrub_log_text
 
 from . import binary_manager, process_tracker
 
@@ -97,6 +98,11 @@ def _cmd_str(cmd: List[str]) -> str:
     return " ".join(f'"{c}"' if " " in c else c for c in cmd)
 
 
+def _clip(text: str, limit: int) -> str:
+    """Scrub before cutting: a cut inside a secret would defeat the exact match."""
+    return scrub_log_text(text)[:limit]
+
+
 def _split_stderr_lines(stderr_text: str) -> Tuple[List[str], List[str]]:
     """Split stderr into non-empty lines and extract WARNING lines."""
     lines = [ln.strip() for ln in (stderr_text or "").splitlines() if ln.strip()]
@@ -108,21 +114,21 @@ def _log_stderr_lines(lines: List[str], tag: str) -> None:
     """Log yt-dlp stderr lines by severity."""
     for line in lines:
         if "ERROR:" in line:
-            logger.error("%s [YTDLP_ERR] %s", tag, line[:500])
+            logger.error("%s [YTDLP_ERR] %s", tag, _clip(line, 500))
         elif "WARNING:" in line:
-            logger.warning("%s [YTDLP_WARN] %s", tag, line[:500])
+            logger.warning("%s [YTDLP_WARN] %s", tag, _clip(line, 500))
         else:
-            logger.debug("%s [YTDLP_STDERR] %s", tag, line[:500])
+            logger.debug("%s [YTDLP_STDERR] %s", tag, _clip(line, 500))
 
 
 def _extract_primary_error(stderr_lines: List[str], fallback: str = "") -> str:
     """Prefer explicit ERROR: lines over trailing hints or warnings."""
     error_lines = [ln for ln in stderr_lines if "ERROR:" in ln]
     if error_lines:
-        return "\n".join(error_lines[-3:])[:1500]
+        return _clip("\n".join(error_lines[-3:]), 1500)
     if stderr_lines:
-        return "\n".join(stderr_lines[-6:])[:1500]
-    return (fallback or "").strip()[:1500]
+        return _clip("\n".join(stderr_lines[-6:]), 1500)
+    return _clip((fallback or "").strip(), 1500)
 
 
 def _format_duration(seconds: Optional[Union[float, int, str]]) -> str:
@@ -281,7 +287,7 @@ def search_youtube(query: str, max_results: int = 8, timeout: int = 30) -> List[
         elapsed_ms = int((time.perf_counter() - started) * 1000)
         stderr_raw = (stderr_text or "").strip()
         stderr_lines, warnings = _split_stderr_lines(stderr_raw)
-        _set_last_diagnostics(warnings, stderr_raw[:4000])
+        _set_last_diagnostics(warnings, _clip(stderr_raw, 4000))
         _log_stderr_lines(stderr_lines, "[SEARCH]")
 
         if proc.returncode != 0:
@@ -294,7 +300,7 @@ def search_youtube(query: str, max_results: int = 8, timeout: int = 30) -> List[
                 elapsed_ms,
                 diag.code,
                 len(warnings),
-                stderr_raw[:4000] or msg,
+                _clip(stderr_raw, 4000) or msg,
             )
             return []
 
@@ -411,7 +417,7 @@ def extract_info(url: str, extra_args: List[str] = None, timeout: int = 30) -> O
         elapsed_ms = int((time.perf_counter() - started) * 1000)
         stderr_raw = (stderr_text or "").strip()
         stderr_lines, warnings = _split_stderr_lines(stderr_raw)
-        _set_last_diagnostics(warnings, stderr_raw[:4000])
+        _set_last_diagnostics(warnings, _clip(stderr_raw, 4000))
         _log_stderr_lines(stderr_lines, "[INFO]")
 
         if proc.returncode != 0:
@@ -424,7 +430,7 @@ def extract_info(url: str, extra_args: List[str] = None, timeout: int = 30) -> O
                 elapsed_ms,
                 diag.code,
                 len(warnings),
-                stderr_raw[:4000] or msg,
+                _clip(stderr_raw, 4000) or msg,
             )
             return None
 
@@ -563,7 +569,7 @@ def extract_playlist_entries(
         elapsed_ms = int((time.perf_counter() - started) * 1000)
         stderr_raw = (stderr_text or "").strip()
         stderr_lines, warnings = _split_stderr_lines(stderr_raw)
-        _set_last_diagnostics(warnings, stderr_raw[:4000])
+        _set_last_diagnostics(warnings, _clip(stderr_raw, 4000))
         _log_stderr_lines(stderr_lines, "[PLAYLIST]")
 
         if proc.returncode != 0:
@@ -577,7 +583,7 @@ def extract_playlist_entries(
                 elapsed_ms,
                 diag.code,
                 len(warnings),
-                stderr_raw[:4000] or err_msg,
+                _clip(stderr_raw, 4000) or err_msg,
             )
             return PlaylistResult(error=err_msg)
 
@@ -830,11 +836,11 @@ def download(
                         break
                 if "WARNING:" in line:
                     warning_lines.append(line)
-                    logger.warning("[CMD_WARN] %s", line[:500])
+                    logger.warning("[CMD_WARN] %s", _clip(line, 500))
                 elif "ERROR:" in line:
-                    logger.error("[CMD_STDERR] %s", line[:500])
+                    logger.error("[CMD_STDERR] %s", _clip(line, 500))
                 else:
-                    logger.debug("[CMD_STDERR] %s", line[:500])
+                    logger.debug("[CMD_STDERR] %s", _clip(line, 500))
 
                 total = sum(len(l) for l in stderr_lines)
                 while (total > 8000 or len(stderr_lines) > 40) and len(stderr_lines) > 1:
@@ -853,13 +859,13 @@ def download(
 
             if "ERROR:" in line:
                 error_lines.append(line)
-                logger.error("yt-dlp: %s", line[:500])
+                logger.error("yt-dlp: %s", _clip(line, 500))
                 last_error_line = line
             elif "WARNING:" in line:
                 warning_lines.append(line)
-                logger.warning("yt-dlp: %s", line[:500])
+                logger.warning("yt-dlp: %s", _clip(line, 500))
             elif any(marker in line for marker in _LIFECYCLE_MARKERS):
-                logger.info("[YTDLP] %s", line[:400])
+                logger.info("[YTDLP] %s", _clip(line, 400))
 
             if line.startswith("[download]") or "[download]" in line:
                 last_postprocessor = ""
@@ -928,7 +934,7 @@ def download(
 
         elapsed_ms = int((time.perf_counter() - started) * 1000)
         full_stderr = "\n".join(stderr_lines)
-        _set_last_diagnostics(warning_lines, full_stderr[:8000])
+        _set_last_diagnostics(warning_lines, _clip(full_stderr, 8000))
 
         printed_filepath = ""
         if os.path.exists(path_file):

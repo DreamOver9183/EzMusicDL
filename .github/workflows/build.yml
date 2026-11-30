@@ -58,4 +58,6 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: release/*
-          generate_release_notes: true
+          # A draft stays invisible to users and to the in-app update check until
+          # the downloaded build has been verified and published by hand
+          draft: true

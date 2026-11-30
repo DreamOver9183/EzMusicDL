@@ -21,9 +21,17 @@ from .paths import (
     get_default_downloads_dir,
     get_logs_dir,
 )
+from .redaction import is_ambiguous_proxy, register_system_proxies, scrub_log_text
 
 
-class ColoredFormatter(logging.Formatter):
+class RedactingFormatter(logging.Formatter):
+    """Removes proxy credentials from the finished record, traceback included."""
+
+    def format(self, record):
+        return scrub_log_text(super().format(record))
+
+
+class ColoredFormatter(RedactingFormatter):
     """Colored console formatter."""
 
     COLORS = {
@@ -60,6 +68,7 @@ class LogManager:
 
     def setup_logging(self):
         """Set up file and console logging handlers."""
+        register_system_proxies()
         root_logger = logging.getLogger()
         root_logger.setLevel(logging.DEBUG)
 
@@ -87,7 +96,7 @@ class LogManager:
         )
         latest_handler.setLevel(logging.INFO)
         latest_handler.setFormatter(
-            logging.Formatter(
+            RedactingFormatter(
                 "[%(asctime)s] [%(levelname)s] %(name)s: %(message)s",
                 datefmt="%Y-%m-%d %H:%M:%S",
             )
@@ -102,7 +111,7 @@ class LogManager:
         )
         app_handler.setLevel(logging.DEBUG)
         app_handler.setFormatter(
-            logging.Formatter(
+            RedactingFormatter(
                 "%(asctime)s - %(name)s - %(levelname)s - %(funcName)s:%(lineno)d - %(message)s",
                 datefmt="%Y-%m-%d %H:%M:%S",
             )
@@ -117,7 +126,7 @@ class LogManager:
         )
         error_handler.setLevel(logging.ERROR)
         error_handler.setFormatter(
-            logging.Formatter(
+            RedactingFormatter(
                 "%(asctime)s - %(name)s - %(levelname)s - %(funcName)s:%(lineno)d - %(message)s\n"
                 "Exception: %(exc_info)s\n" + "-" * 80,
                 datefmt="%Y-%m-%d %H:%M:%S",
@@ -140,7 +149,7 @@ class LogManager:
         )
         download_handler.setLevel(logging.INFO)
         download_handler.setFormatter(
-            logging.Formatter(
+            RedactingFormatter(
                 "%(asctime)s - %(levelname)s - %(message)s",
                 datefmt="%Y-%m-%d %H:%M:%S",
             )
@@ -205,7 +214,8 @@ def _sanitize_proxy_url(raw_url: str) -> str:
     """Return scheme://host:port without embedding credentials."""
     try:
         parsed = urlsplit(raw_url.strip())
-        if not parsed.hostname:
+        # With a split password, "host" would really be a piece of the credentials
+        if is_ambiguous_proxy(raw_url) or not parsed.hostname:
             return "(已設定，格式非標準 URL)"
         host = parsed.hostname
         port = f":{parsed.port}" if parsed.port else ""
@@ -379,4 +389,5 @@ def get_diagnostic_report(extra_info: Optional[Dict[str, str]] = None) -> str:
         40,
     )
 
-    return "\n".join(lines)
+    # Also covers older log files and updater.log, which no formatter has seen
+    return scrub_log_text("\n".join(lines))

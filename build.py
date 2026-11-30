@@ -22,6 +22,7 @@ APP_NAME = "EasyMusicDL"
 BUILD_DIR = Path("build")
 DIST_DIR = Path("dist")
 ASSETS_DIR = Path("assets")
+LICENSE_FILE = Path(__file__).resolve().parent / "LICENSE"
 EXCLUDED_BIN_FILES = frozenset({"yt-dlp.exe", "ffmpeg.exe", "ffprobe.exe", "deno.exe"})
 
 
@@ -100,6 +101,7 @@ def get_hidden_imports() -> List[str]:
         "ytdlp_gui.utils.logger",
         "ytdlp_gui.utils.notifications",
         "ytdlp_gui.utils.paths",
+        "ytdlp_gui.utils.redaction",
         "ytdlp_gui.utils.shell_actions",
     ]
 
@@ -327,6 +329,9 @@ def write_portable_helpers(package_dir: Path) -> None:
     package_dir.mkdir(parents=True, exist_ok=True)
     for sub in ("bin", "data", "logs"):
         (package_dir / sub).mkdir(exist_ok=True)
+
+    # MIT requires the notice in every copy; a missing file must fail the build
+    shutil.copy2(LICENSE_FILE, package_dir / "LICENSE.txt")
 
     ico_src = ASSETS_DIR / "icon.ico"
     if ico_src.exists():

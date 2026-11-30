@@ -61,7 +61,8 @@
 
 - `cookies.txt`（以及任何 `*cookies*.txt`）可能含 YouTube 登入資訊；`data/`、`logs/` 含使用者設定、紀錄與本機路徑。任何 agent 都不得讀取、列印、複製或 commit 這些檔案。
 - 診斷紀錄不得輸出 cookie 內容或 Proxy 帳號密碼。
-- 網路相關例外寫紀錄前要經遮蔽（作法見 `core/update_checker.py`），不用 `exc_info`，使用者訊息不放例外原文。
+- 網路相關例外寫紀錄前要經遮蔽（`utils/redaction.py` 的 `error_for_log`／`stack_for_log`），不用 `exc_info`，使用者訊息不放例外原文。
+- 紀錄寫出前還有第二層：所有 handler 一律用 `RedactingFormatter`（或其子類），診斷紀錄輸出經 `scrub_log_text`。新增代理設定來源時要呼叫 `register_proxy`。截斷含外部輸出的文字前先經 `scrub_log_text`。
 - 測試需要的假 cookie 或假帳密在暫存目錄於執行時產生。
 
 ## 常用指令
@@ -81,7 +82,7 @@
 
 - Commit：`type(scope): 摘要`（英文）；內文說明原因。
 - 暗黑工作台改版期間（M4 起）：不開 PR。每個里程碑在 `rgs/<task>` worktree 實作，驗收合格後直接 fast-forward 推送到 `main`；只含文件的更新也直接提交到 `main`。合格條件見 `docs/rgs/design.md` 決策 D-11。絕不 force push。
-- CI（`.github/workflows/build.yml`）只在推送 `v*` tag 時執行。`release.ps1` 會以當天日期建立 tag 並推送 `main`，未經使用者同意不得執行。
+- CI（`.github/workflows/build.yml`）只在推送 `v*` tag 時執行，建立的是**草稿** Release；下載產物驗證、填入發佈說明後由人工公開。`release.ps1` 會以當天日期建立 tag 並推送 `main`，未經使用者同意不得執行。
 - 刪除或修改公開 Release 須另外取得使用者同意。
 - 所有 `gh` 指令帶 `--repo DreamOver9183/EzMusicDL`；執行會呼叫 `gh` 的 `rgs` 腳本時設定環境變數 `GH_REPO=DreamOver9183/EzMusicDL`。不得對 `upstream`（原作者專案）做任何寫入。
 - 推送程式變更前，獨立唯讀審查要完成且沒有未解決的 blocker／major。
@@ -146,6 +147,13 @@
 
 ### 打包與設定
 
+- `release.ps1` 把 `pyproject.toml` 的中文寫成無法解析的位元組（試跑實測） → Windows PowerShell 5.1 的 `Get-Content`／`Set-Content` 沒指定編碼時用系統字碼頁 → 用 .NET 以嚴格 UTF-8（無 BOM）讀寫；改寫檔案的腳本要在含中文的複本上實際執行過。
+- 發佈腳本的 commit 失敗後仍建立 tag 並推送 → `$ErrorActionPreference = 'Stop'` 管不到原生指令的結束碼 → 每個 git 指令檢查 `$LASTEXITCODE`；`main` 與 tag 用 `git push --atomic`。
+- 一個模組做了遮蔽，另一個模組啟動時照樣把代理密碼寫進紀錄（重現） → 只在呼叫點遮蔽會漏掉別處 → 寫出前再統一清除已設定的代理帳密。「多一個 `@` 就整段省略」只能用在網路錯誤，套到一般紀錄會吃掉 YouTube 的 `@頻道` 網址。
+- 代理密碼同時含 `@` 與 `/`、`?`、`#`、`\` 時，只啟動程式就把密碼後段寫進紀錄（審查發現、重現） → URL 解析器把密碼片段當成主機名稱並轉小寫，完整字串比對、`@` 檢查和區分大小寫的測試全部對不到 → 這類設定視為「無法辨識」：網路例外文字整段省略、啟動摘要不印位址、片段不分大小寫刪除；洩漏斷言要不分大小寫，假密碼要含分隔字元的組合。
+- 先截斷再遮蔽時，切點落在密碼中間就比對不到 → 先遮蔽、再截斷。
+- 呼叫端把輸出重導（`2>&1`）時，推送成功卻回報失敗 → Windows PowerShell 5.1 在 `ErrorActionPreference = 'Stop'` 下把 git 寫到 stderr 的一般訊息當成錯誤 → 執行原生指令的函式內改用 `Continue`，只看結束碼；腳本要連重導情境一起測。
+- `yyyy.MM.dd` 可能得到民國年版本號 → .NET 日期格式跟著系統曆法 → 版本號用 `InvariantCulture`。
 - 打包會刪掉 `dist/` 內其他檔案 → 舊版 `clean_build()` 刪除整個 `dist/` → 現在只刪本次產物；新增清理目標時保留這個限制，遇到 junction 或符號連結不跟進。
 - 打包 zip 可能收進使用者資料 → 比對資料夾名稱沒轉小寫，`Data/`、`Bin/` 繞過排除；`rglob` 會走進 junction → 比對前轉小寫，走訪時略過連結。
 - 打包版無法用 `PostMessage` 點擊驗證 → Tk 依實際游標位置分派滑鼠事件 → 切頁用暫存複本的自動切頁入口另外打包驗證，不移動使用者的滑鼠。

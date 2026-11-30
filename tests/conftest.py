@@ -97,6 +97,10 @@ def app_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     ):
         monkeypatch.delenv(var, raising=False)
 
+    # 5. Forget proxy secrets registered by earlier tests
+    from ytdlp_gui.utils import redaction
+    redaction.reset_registered_proxies()
+
     return fake_root
 
 

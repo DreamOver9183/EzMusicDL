@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any, Dict
 
 from ytdlp_gui.utils.paths import get_data_dir, get_default_downloads_dir
+from ytdlp_gui.utils.redaction import register_proxy
 
 
 def _write_json_with_timeout(path: Path, data: Dict[str, Any], timeout: float = 3.0) -> bool:
@@ -66,6 +67,7 @@ class SettingsManager:
                 with open(self.settings_file, "r", encoding="utf-8") as f:
                     saved_settings = json.load(f)
                 self.settings.update(saved_settings)
+                register_proxy(self.settings.get("proxy_url"))
                 self.logger.info("已載入設定檔: %s", self.settings_file)
             else:
                 self.logger.info("找不到設定檔，使用預設設定（存檔於 Downloads 資料夾）")
@@ -87,6 +89,8 @@ class SettingsManager:
         return self.settings.get(key, default)
 
     def set(self, key: str, value: Any):
+        if key == "proxy_url":
+            register_proxy(value)
         self.settings[key] = value
 
     def get_output_directory(self) -> str:
