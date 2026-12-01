@@ -142,12 +142,12 @@ def test_old_program_version_can_go_on_using_the_database(data_dir):
 def test_interrupted_upgrade_changes_nothing(data_dir, monkeypatch):
     make_old(data_dir, old_row("a"))
     before = rows(data_dir, "SELECT sql FROM sqlite_master ORDER BY name")
-    monkeypatch.setattr(hm, "video_id_of", lambda u: 1 / 0)
-    history = open_history(data_dir)
+    with monkeypatch.context() as m:
+        m.setattr(hm, "video_id_of", lambda u: 1 / 0)
+        history = open_history(data_dir)
     assert not history.available
     assert rows(data_dir, "SELECT sql FROM sqlite_master ORDER BY name") == before
     assert rows(data_dir, "PRAGMA user_version") == [(0,)]
-    monkeypatch.undo()
     assert open_history(data_dir).available
 
 
