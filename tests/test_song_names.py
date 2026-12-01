@@ -366,7 +366,9 @@ def test_closing_with_a_damaged_entry_in_the_queue(manager, settings):
     manager.active_downloads[item.id] = threading.current_thread()
     manager.stop_all_downloads()
     assert event.is_set()
+    manager.active_downloads.clear()  # otherwise its worker would be the one to clean up
     manager._remove_items(lambda i: True)
+    assert manager.get_snapshot() == []
 
 
 def test_folder_name_leaves_room_for_the_songs(manager, settings):

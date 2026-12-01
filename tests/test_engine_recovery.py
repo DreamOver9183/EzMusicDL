@@ -632,7 +632,7 @@ def test_file_held_by_another_program_is_not_waited_for_long(engines, monkeypatc
 
 
 def test_own_work_is_waited_for_although_somebody_held_the_file_before(engines, monkeypatch):
-    monkeypatch.setattr(binary_manager, "_HELD_WAIT_S", 0.5)
+    monkeypatch.setattr(binary_manager, "_HELD_WAIT_S", 1.5)
     (engines.bin / "x.exe").write_bytes(b"old")
     (engines.bin / "x.exe.tmp").write_bytes(b"new")
     held = open(engines.bin / "x.exe", "rb")
@@ -642,8 +642,14 @@ def test_own_work_is_waited_for_although_somebody_held_the_file_before(engines, 
         busy.append(hold_busy())
         held.close()
 
+    def held_again():
+        again.append(open(engines.bin / "x.exe", "rb"))
+        let_go(busy[0])
+
+    again = []
     threading.Timer(0.2, next_step).start()
-    threading.Timer(1.8, lambda: let_go(busy[0])).start()
+    threading.Timer(2.2, held_again).start()
+    threading.Timer(2.7, lambda: again[0].close()).start()
     binary_manager._install_when_unused({engines.bin / "x.exe.tmp": engines.bin / "x.exe"}, ("download",), None)
     assert (engines.bin / "x.exe").read_bytes() == b"new"
 
