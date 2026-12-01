@@ -438,6 +438,9 @@ def test_download_manager_cleans_task_dirs_on_success_and_clear(
         time.sleep(0.05)
 
     assert item.status == DownloadStatus.COMPLETED
+    # The folder is removed after the status changed, before the worker is done
+    while time.time() < deadline and item_id in dm.active_downloads:
+        time.sleep(0.02)
     assert not td.exists(), "Task dir must be completely removed on success"
 
 

@@ -8,6 +8,8 @@ and boundary verification fixtures.
 from pathlib import Path
 import socket
 import sys
+import threading
+import time
 import types
 
 import pytest
@@ -150,3 +152,38 @@ def process_tracker_instance(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(process_tracker, "tracker", tracker_instance)
     yield tracker_instance
     tracker_instance.shutdown()
+
+
+@pytest.fixture(autouse=True)
+def end_download_managers(monkeypatch: pytest.MonkeyPatch, process_tracker_instance):
+    """
+    A manager that a test leaves running would go on during the next test: with the replaced functions,
+    and counters, of that test. Ended before the replacements are undone.
+    """
+    from ytdlp_gui.core.download_manager import DownloadManager
+
+    made = []
+    real_init = DownloadManager.__init__
+
+    def init(self, *args, **kwargs):
+        made.append(self)
+        real_init(self, *args, **kwargs)
+
+    monkeypatch.setattr(DownloadManager, "__init__", init)
+    yield
+    threads = []
+    for manager in made:
+        manager._stopping = True
+        fetcher = getattr(manager, "info_fetcher", None)
+        if hasattr(fetcher, "_workers"):
+            fetcher.shutdown()
+            threads += list(fetcher._workers)
+        with manager.queue_lock:
+            for event in manager._cancel_events.values():
+                event.set()
+            threads += list(manager.active_downloads.values())
+    process_tracker_instance.shutdown()
+    end = time.monotonic() + 2.0
+    for thread in threads:
+        if isinstance(thread, threading.Thread) and thread is not threading.current_thread() and thread.ident:
+            thread.join(max(0.0, end - time.monotonic()))

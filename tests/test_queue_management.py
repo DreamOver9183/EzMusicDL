@@ -111,7 +111,11 @@ def test_start_lifecycle_and_resumption(monkeypatch: pytest.MonkeyPatch, app_roo
         dm.download_queue.append(stopped_item)
 
     dm.start()
-    assert len(dm.active_downloads) == 0
+    # The worker of the completed song may still be cleaning up; only a new one would be wrong
+    deadline = time.time() + 5.0
+    while time.time() < deadline and dm.active_downloads:
+        time.sleep(0.02)
+    assert dm.active_downloads == {}
     assert dm.get_download_item(stopped_pending_id).status == DownloadStatus.PENDING
 
 
