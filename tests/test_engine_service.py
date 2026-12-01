@@ -604,6 +604,11 @@ def test_nothing_can_start_while_the_engine_is_replaced(process_tracker_instance
     assert order == ["replaced", "started"]
 
 
+def test_run_when_idle_for_groups_refuses_while_closing(process_tracker_instance):
+    process_tracker_instance.shutdown()
+    assert not process_tracker_instance.run_when_idle(lambda: pytest.fail("must not run"), groups=())
+
+
 def test_run_when_idle_refuses_while_busy_or_closing(process_tracker_instance):
     proc = process_tracker_instance.spawn([sys.executable, "-c", "import time; time.sleep(60)"], group="x")
     assert not process_tracker_instance.run_when_idle(lambda: pytest.fail("must not run"))

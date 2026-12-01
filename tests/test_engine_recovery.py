@@ -293,12 +293,16 @@ def test_maintenance_that_ends_the_job_shows_no_cancelled_message(engines, make)
     service._cancel.set()
     time.sleep(0.3)
     assert service.snapshot().error == ""
-    # No repair followed: the service starts over by itself
+    # No repair followed: the service starts over by itself and trusts nothing
     engines.stage = None
     engines.put()
+    versions = {"yt-dlp.exe": "1.0", "ffmpeg.exe": "1.0", "ffprobe.exe": "1.0", "deno.exe": "1.0"}
+    service._trusted_versions = lambda state: dict(versions)
+    engines.runs.clear()
     process_tracker.tracker.end_maintenance()
     assert wait_for(lambda: not service._running)
     assert service.snapshot().phase == READY and service.snapshot().error == ""
+    assert len(engines.runs) >= 4
 
 
 def test_repair_that_follows_maintenance_is_not_delayed_by_the_waiting_job(engines, make, tmp_path):
@@ -566,6 +570,13 @@ def test_first_installation_does_not_wait_for_searches(engines):
             path.write_bytes(b"newer")
         binary_manager._install_when_unused(staged, binary_manager._FFMPEG_USERS, None)
         assert (engines.bin / "ffmpeg.exe").read_bytes() == b"newer"
+        # Deno is used by searches, but not before it exists
+        (engines.bin / "deno.exe.tmp").write_bytes(b"new")
+        began = time.monotonic()
+        binary_manager._install_when_unused(
+            {engines.bin / "deno.exe.tmp": engines.bin / "deno.exe"}, binary_manager._DENO_USERS, None
+        )
+        assert time.monotonic() - began < 1.5
     finally:
         stop.set()
         for t in threads:
