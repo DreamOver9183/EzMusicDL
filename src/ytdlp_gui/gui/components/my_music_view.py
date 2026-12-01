@@ -8,12 +8,14 @@ import logging
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
+from tkinter import messagebox
+
 import customtkinter as ctk
 
 from ytdlp_gui.gui.components.queue_card import fit_text, scaled_measure
 from ytdlp_gui.gui.icons import get_icon
 from ytdlp_gui.gui.library_controller import LibraryController
-from ytdlp_gui.gui.library_model import Track, describe_track
+from ytdlp_gui.gui.library_model import SORTS, Track, describe_track
 from ytdlp_gui.gui.theme import COLORS, font, mono_font
 from ytdlp_gui.utils import shell_actions
 
@@ -31,6 +33,7 @@ class MyMusicView(ctk.CTkFrame):
         parent: Any,
         settings_manager: Any,
         on_count_changed: Optional[Callable[[int], None]] = None,
+        ask_yes_no: Optional[Callable[[str, str], bool]] = None,
         **kwargs,
     ):
         super().__init__(parent, fg_color="transparent", **kwargs)
@@ -38,8 +41,11 @@ class MyMusicView(ctk.CTkFrame):
         self.settings_manager = settings_manager
         self.on_count_changed = on_count_changed
 
+        self.ask_yes_no = ask_yes_no or (lambda title, msg: messagebox.askyesno(title, msg, parent=self))
+
         self.controller = LibraryController(
             folder_provider=self.get_current_folder,
+            sort=str(settings_manager.get("library_sort", "") or ""),
         )
 
         self.render_count: int = 0
@@ -207,6 +213,26 @@ class MyMusicView(ctk.CTkFrame):
         self.search_entry.pack(side="left")
         self.search_entry.bind("<KeyRelease>", self._on_search_key)
 
+        self.sort_menu = ctk.CTkOptionMenu(
+            search_box,
+            values=[label for _, label in SORTS],
+            height=38,
+            width=124,
+            font=self._btn_font,
+            dropdown_font=self._btn_font,
+            fg_color=COLORS["bg_elevated"],
+            button_color=COLORS["bg_elevated"],
+            button_hover_color=COLORS["bg_control_hover"],
+            text_color=COLORS["text_primary"],
+            dropdown_fg_color=COLORS["bg_elevated"],
+            dropdown_hover_color=COLORS["bg_control_hover"],
+            dropdown_text_color=COLORS["text_primary"],
+            corner_radius=8,
+            command=self._on_sort,
+        )
+        self.sort_menu.set(dict(SORTS)[self.controller.sort])
+        self.sort_menu.pack(side="left", padx=(10, 0))
+
         self.count_label = ctk.CTkLabel(
             sub_row,
             text="",
@@ -295,11 +321,11 @@ class MyMusicView(ctk.CTkFrame):
         # Initially not packed
 
         # Right side: buttons
-        bar_right = ctk.CTkFrame(bar_inner, fg_color="transparent")
-        bar_right.grid(row=0, column=1, sticky="e")
+        self.bar_right = ctk.CTkFrame(bar_inner, fg_color="transparent")
+        self.bar_right.grid(row=0, column=1, sticky="e")
 
         self.play_button = ctk.CTkButton(
-            bar_right,
+            self.bar_right,
             text="用系統播放器開啟",
             image=get_icon("play", size=16, variant="on_accent"),
             compound="left",
@@ -316,12 +342,12 @@ class MyMusicView(ctk.CTkFrame):
         self.play_button.pack(side="left", padx=(0, 8))
 
         self.reveal_button = ctk.CTkButton(
-            bar_right,
-            text="開啟所在資料夾",
+            self.bar_right,
+            text="開啟資料夾",
             image=get_icon("folder_open", size=16, variant="default"),
             compound="left",
             height=38,
-            width=140,
+            width=116,
             font=self._btn_font,
             fg_color=COLORS["bg_elevated"],
             hover_color=COLORS["bg_control_hover"],
@@ -333,8 +359,25 @@ class MyMusicView(ctk.CTkFrame):
         )
         self.reveal_button.pack(side="left", padx=(0, 8))
 
+        self.recycle_button = ctk.CTkButton(
+            self.bar_right,
+            text="移到回收筒",
+            height=38,
+            width=104,
+            font=self._btn_font,
+            fg_color=COLORS["bg_elevated"],
+            hover_color=COLORS["bg_control_hover"],
+            text_color=COLORS["text_primary"],
+            text_color_disabled=COLORS["text_muted"],
+            border_width=1,
+            border_color=COLORS["border_input"],
+            corner_radius=8,
+            command=self._on_recycle,
+        )
+        self.recycle_button.pack(side="left", padx=(0, 8))
+
         self.close_bar_button = ctk.CTkButton(
-            bar_right,
+            self.bar_right,
             text="關閉",
             height=38,
             width=72,
@@ -390,6 +433,10 @@ class MyMusicView(ctk.CTkFrame):
                 fitted = fit_text(raw_t, avail, scaled_measure(row, self._row_title_font))
                 if row._title_label.cget("text") != fitted:
                     row._title_label.configure(text=fitted)
+                # The name of a playlist folder can be long
+                meta = fit_text(row._raw_meta, avail, scaled_measure(row, self._meta_font))
+                if row._meta_label.cget("text") != meta:
+                    row._meta_label.configure(text=meta)
 
     def _update_path_display(self) -> None:
         """Update and truncate path display text according to available width."""
@@ -436,6 +483,10 @@ class MyMusicView(ctk.CTkFrame):
         fitted = fit_text(self._raw_notice, avail, measure_fn)
         self.notice_label.configure(text=fitted)
 
+    def _bar_reserved(self, scaling: float) -> int:
+        """Width of everything in the bottom bar except title and message."""
+        return self.bar_right.winfo_reqwidth() + int(106 * scaling)
+
     def _refit_bar_title(self) -> None:
         if not self._raw_bar_title:
             return
@@ -443,7 +494,7 @@ class MyMusicView(ctk.CTkFrame):
         bar_w = self.bottom_bar.winfo_width()
         if bar_w <= 20:
             bar_w = max(100, self.winfo_width() - int(40 * scaling))
-        avail = max(40, bar_w - int(528 * scaling))
+        avail = max(40, bar_w - self._bar_reserved(scaling))
         measure_fn = scaled_measure(self.bottom_bar, self._row_title_font)
         fitted = fit_text(self._raw_bar_title, avail, measure_fn)
         self.bar_title_label.configure(text=fitted)
@@ -467,7 +518,7 @@ class MyMusicView(ctk.CTkFrame):
         bar_w = self.bottom_bar.winfo_width()
         if bar_w <= 20:
             bar_w = max(100, self.winfo_width() - int(40 * scaling))
-        avail = max(40, bar_w - int(528 * scaling))
+        avail = max(40, bar_w - self._bar_reserved(scaling))
         measure_fn = scaled_measure(self.bottom_bar, self._note_font)
         fitted = fit_text(self._raw_bar_msg, avail, measure_fn)
         self.bar_msg_label.configure(text=fitted)
@@ -479,6 +530,7 @@ class MyMusicView(ctk.CTkFrame):
 
         changed = self.controller.poll()
         if changed:
+            self._finish_recycle()
             self.render_count += 1
             self._sync_view()
             if self.on_count_changed:
@@ -804,9 +856,10 @@ class MyMusicView(ctk.CTkFrame):
 
         meta_txt = describe_track(track)
         meta_color = COLORS["text_primary"] if is_selected else COLORS["text_secondary"]
+        row._raw_meta = meta_txt
         meta_lbl = ctk.CTkLabel(
             info_box,
-            text=meta_txt,
+            text=fit_text(meta_txt, avail_title, scaled_measure(row, self._meta_font)),
             font=self._meta_font,
             text_color=meta_color,
             anchor="w",
@@ -913,6 +966,40 @@ class MyMusicView(ctk.CTkFrame):
         if not ok and msg:
             self._show_bar_msg(msg)
 
+    def _on_sort(self, label: str) -> None:
+        key = next((k for k, text in SORTS if text == label), SORTS[0][0])
+        self._clear_notice()
+        self.controller.set_sort(key)
+        self.settings_manager.set("library_sort", key)
+        self.settings_manager.save_settings()
+        self._sync_view()
+
+    def _on_recycle(self) -> None:
+        """One song, after showing its full name. Nothing here can delete a file for good."""
+        track = self.controller.selected
+        if not track or self.controller.recycling:
+            return
+        self._clear_notice()
+        place = f"資料夾：{track.folder}\n" if track.folder else ""
+        question = f"要把這首歌移到資源回收筒嗎？\n\n{track.path.name}\n{place}\n需要時可以從資源回收筒還原。"
+        if self.ask_yes_no("移到資源回收筒", question) and self.controller.recycle(track):
+            self.recycle_button.configure(state="disabled")
+
+    def _finish_recycle(self) -> None:
+        result = self.controller.pop_recycled()
+        if result is None:
+            return
+        self.recycle_button.configure(state="normal")
+        track, moved, message = result
+        if moved:
+            selected = self.controller.selected
+            if selected is not None and selected.path == track.path:
+                self.controller.clear_selection()
+        else:
+            self._show_notice(f"{track.name}：{message}")
+        self.refresh_list()
+        self._update_selection_ui()
+
     def _on_close_bar(self) -> None:
         """Handle '關閉' action to dismiss bottom action bar and clear selection."""
         self.controller.clear_selection()
@@ -936,6 +1023,7 @@ class MyMusicView(ctk.CTkFrame):
         targets: Dict[str, Any] = {
             "library_header": self.header_card,
             "search_entry": self.search_entry,
+            "sort_menu": self.sort_menu,
             "refresh_button": self.refresh_button,
             "open_folder_button": self.open_folder_button,
             "library_list": self.list_scroll,
@@ -948,6 +1036,7 @@ class MyMusicView(ctk.CTkFrame):
             targets["track_bar"] = self.bottom_bar
             targets["play_button"] = self.play_button
             targets["reveal_button"] = self.reveal_button
+            targets["recycle_button"] = self.recycle_button
             targets["close_bar_button"] = self.close_bar_button
 
         return targets

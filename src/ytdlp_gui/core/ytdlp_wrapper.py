@@ -109,6 +109,20 @@ def _uses_system_store() -> bool:
     return _prefer_system_store if pinned is None else pinned
 
 
+def metadata_args(**fields: str) -> List[str]:
+    """
+    Options that write these texts into the tags of the file, exactly as they are. The text is framed by
+    "=" so that yt-dlp cannot take it for a field name, and its "%" and ":" lose their special meaning.
+    """
+    args: List[str] = []
+    for field_name, text in fields.items():
+        clean = "".join(c for c in str(text or "") if c.isprintable()).strip()
+        if clean and re.fullmatch(r"[a-z_]+", field_name):
+            escaped = clean.replace("%", "%%").replace(":", "\\:")
+            args += ["--parse-metadata", f"pre_process:={escaped}=:=(?P<meta_{field_name}>.+)="]
+    return args
+
+
 def _tls_args() -> List[str]:
     """Certificate source for this attempt. Verification itself is never turned off."""
     return ["--compat-options", "no-certifi"] if _uses_system_store() else []
@@ -694,7 +708,7 @@ def extract_playlist_entries(
 
         skipped_count = 0
         valid_entries: List[dict] = []
-        for entry in raw_entries:
+        for position, entry in enumerate(raw_entries, start=1):
             if not isinstance(entry, dict):
                 skipped_count += 1
                 continue
@@ -712,6 +726,8 @@ def extract_playlist_entries(
 
             norm = _normalize_entry(entry)
             if norm:
+                # Where it stands in the list itself; skipped entries keep their number
+                norm["playlist_index"] = position
                 valid_entries.append(norm)
             else:
                 skipped_count += 1

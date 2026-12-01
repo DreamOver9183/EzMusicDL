@@ -38,8 +38,8 @@ def test_controller_poll_applies_background_result():
     assert changed is True
     assert ctrl.phase == "ready"
     assert ctrl.total == 2
-    assert ctrl.matches == [t1, t2]
-    assert ctrl.visible == [t1, t2]
+    assert ctrl.matches == [t2, t1]  # newest first, whatever order the scan had
+    assert ctrl.visible == [t2, t1]
     assert ctrl.hidden_count == 0
 
     # Subsequent poll without new results returns False

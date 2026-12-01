@@ -205,8 +205,16 @@ def clean_task_dir_keep_partial(output_dir: Union[str, Path, None], task_id: Opt
             pass
 
 
-def move_to_output(source: Union[str, Path], output_dir: Union[str, Path]) -> Path:
+def is_link(path: Union[str, Path]) -> bool:
+    """True for an existing symbolic link or junction."""
+    return os.path.lexists(path) and _is_reparse_or_link_path(Path(path))
+
+
+def move_to_output(
+    source: Union[str, Path], output_dir: Union[str, Path], stem: Optional[str] = None
+) -> Path:
     """
+    `stem` replaces the file name; it must come from file_names.final_stem.
     Move completed file to destination directory without overwriting existing files.
     If destination file exists, tries 'name (2).ext', 'name (3).ext' up to 999.
     Uses atomic os.rename to guarantee non-overwriting behavior.
@@ -220,7 +228,9 @@ def move_to_output(source: Union[str, Path], output_dir: Union[str, Path]) -> Pa
     out = Path(output_dir).resolve()
     out.mkdir(parents=True, exist_ok=True)
 
-    orig_stem = src.stem
+    orig_stem = stem or src.stem
+    if Path(orig_stem + src.suffix).name != orig_stem + src.suffix:
+        raise ValueError("stem must be a plain file name")
     orig_suffix = src.suffix
 
     for i in range(1, 1000):

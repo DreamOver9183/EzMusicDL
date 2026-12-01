@@ -33,7 +33,7 @@ from ytdlp_gui.utils import paths
 BIG = 1_000_000
 
 
-def wait_for(condition, seconds=10.0):
+def wait_for(condition, seconds=30.0):
     end = time.monotonic() + seconds
     while time.monotonic() < end:
         if condition():

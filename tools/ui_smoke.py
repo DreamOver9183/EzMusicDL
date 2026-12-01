@@ -2887,6 +2887,232 @@ os.chdir("/")
 """
 
 
+def check_names_and_playlists(app: Any, key: str) -> Tuple[int, List[Tuple[str, str, str, str]]]:
+    """Edit dialog and playlist options on the parse page, with real clicks on the real widgets."""
+    from ytdlp_gui.core.ytdlp_wrapper import PlaylistResult
+    from ytdlp_gui.gui.components.edit_song_dialog import EditSongDialog
+    from ytdlp_gui.gui.theme import COLORS, TEXT_PAIRS
+
+    checks = 0
+    failures: List[Tuple[str, str, str, str]] = []
+
+    def check(condition: bool, what: str, why: str = "") -> None:
+        nonlocal checks
+        checks += 1
+        if not condition:
+            failures.append((key, "names", what, why))
+
+    view, wb, dm = app.parse_view, app.workbench_controller, app.download_manager
+    real_parsers, real_add, real_find = wb._parsers, dm.add_entries, dm.find_duplicates
+    sent: List[Any] = []
+    dm.add_entries = lambda entries, **k: (sent.append((entries, k)), [1] * len(entries))[1]
+    dm.find_duplicates = lambda urls, f=None: {}
+    songs = [
+        {"url": f"https://www.youtube.com/watch?v=names{i:06d}", "title": "Artist - Song (Official Video)" + " 很長" * 20 * (i == 1),
+         "uploader": "頻道名稱很長 " * 8, "thumbnail": "", "duration_str": "3:00", "playlist_index": i + 1}
+        for i in range(3)
+    ]
+
+    class Parsers:
+        def search(self, query):
+            return [dict(songs[0])], ""
+
+        def playlist(self, url):
+            return PlaylistResult(title="我的清單", entries=[dict(s) for s in songs])
+
+    wb._parsers = Parsers()
+    root = app.root
+
+    def inside(widget: Any) -> bool:
+        return bool(widget.winfo_ismapped()) and widget.winfo_rootx() + widget.winfo_width() <= root.winfo_rootx() + root.winfo_width() and (
+            widget.winfo_rooty() + widget.winfo_height() <= root.winfo_rooty() + root.winfo_height()
+        )
+
+    def dialog() -> Any:
+        found = [w for w in view.winfo_children() if isinstance(w, EditSongDialog)]
+        return found[0] if found else None
+
+    try:
+        app.show_page("parse")
+        wb.submit("https://www.youtube.com/playlist?list=PL123456789012")
+        _pump_events(root, 0.8)
+        for name, widget in (
+            ("playlist_box", view.playlist_box), ("folder_switch", view.folder_switch), ("number_switch", view.number_switch),
+            ("edit_button", view.edit_button), ("submit", view.submit_button), ("cover", view.cover_switch),
+        ):
+            check(inside(widget), f"playlist_{name}", "元件沒有完整顯示")
+        check(not view.folder_switch.get() and not view.number_switch.get(), "playlist_off", "選項應預設關閉")
+        for name, label in (("folder", view.folder_switch), ("number", view.number_switch)):
+            check(label._text_label.winfo_reqwidth() <= label._text_label.winfo_width() + 2, f"playlist_{name}_text", "文字放不下")
+        channel = view.preview_channel_lbl
+        check(channel._label.winfo_reqwidth() <= view.results_frame.winfo_width(), "channel", "頻道名稱超出版面")
+        badge = view.duration_badge
+        check(view.edit_button.winfo_rootx() + view.edit_button.winfo_width() <= badge.winfo_rootx(), "edit_badge", "修改按鈕蓋住片長")
+        view.folder_switch.toggle()
+        view.number_switch.toggle()
+        wb.toggle_selected(1)
+        wb.toggle_selected(2)
+        view.submit_button.invoke()
+        _pump_events(root, 0.5)
+        check(len(sent) == 1 and [e.get("track_number") for e in sent[0][0]] == [2, 3] and sent[0][1].get("subfolder") == "我的清單", "playlist_sent", f"{sent}")
+
+        wb.submit("song")
+        _pump_events(root, 0.6)
+        check(not view.playlist_box.winfo_ismapped(), "search_no_playlist", "搜尋結果不應有清單選項")
+        del sent[:]
+        view.submit_button.invoke()
+        _pump_events(root, 0.4)
+        check(len(sent) == 1 and "subfolder" not in sent[0][1] and "track_number" not in sent[0][0][0], "search_sent", f"{sent}")
+        wb.submit("https://www.youtube.com/playlist?list=PL123456789012")
+        _pump_events(root, 0.6)
+        check(not view.folder_switch.get() and not view.number_switch.get() or view._playlist_shown == "我的清單", "playlist_again")
+
+        wb.submit("song")
+        _pump_events(root, 0.5)
+        view.edit_button.invoke()
+        _pump_events(root, 0.6)
+        d = dialog()
+        check(d is not None, "dialog")
+        if d is not None:
+            check(d.title_entry.get() == "Artist - Song (Official Video)" and d.artist_entry.get() == "", "dialog_start", d.title_entry.get())
+            for w in (d.title_entry, d.artist_entry, d.suggest_button, d.reset_button, d.cancel_button, d.save_button, d.note):
+                right = w.winfo_rootx() + w.winfo_width()
+                bottom = w.winfo_rooty() + w.winfo_height()
+                check(
+                    bool(w.winfo_ismapped()) and right <= d.winfo_rootx() + d.winfo_width() and bottom <= d.winfo_rooty() + d.winfo_height(),
+                    "dialog_layout", str(w),
+                )
+                check(w.winfo_reqwidth() <= w.winfo_width() + 2, "dialog_text", str(w))
+            legal = {(COLORS[a], COLORS[b]) for a, b in TEXT_PAIRS}
+            check((d.note.cget("text_color"), COLORS["bg_surface"]) in legal, "dialog_colors")
+            d.suggest_button.invoke()
+            check((d.title_entry.get(), d.artist_entry.get()) == ("Song", "Artist"), "dialog_suggest", d.title_entry.get())
+            d.reset_button.invoke()
+            check((d.title_entry.get(), d.artist_entry.get()) == ("Artist - Song (Official Video)", ""), "dialog_reset")
+            d.title_entry.delete(0, "end")
+            d.title_entry.insert(0, "  My   Song ")
+            d.artist_entry.insert(0, "Me")
+            d.save_button.invoke()
+            _pump_events(root, 0.4)
+            check(dialog() is None, "dialog_closed")
+            check(view.preview_title_lbl.cget("text") == "My Song" and view.preview_channel_lbl.cget("text") == "Me", "dialog_saved", view.preview_title_lbl.cget("text"))
+            del sent[:]
+            view.submit_button.invoke()
+            _pump_events(root, 0.4)
+            check(bool(sent) and (sent[0][0][0]["custom_title"], sent[0][0][0]["custom_artist"]) == ("My Song", "Me"), "dialog_sent", f"{sent}")
+            view.edit_button.invoke()
+            _pump_events(root, 0.4)
+            d = dialog()
+            check(d is not None and d.title_entry.get() == "My Song", "dialog_again")
+            if d is not None:
+                d.title_entry.delete(0, "end")
+                d.cancel_button.invoke()
+                _pump_events(root, 0.3)
+            check(view.preview_title_lbl.cget("text") == "My Song", "dialog_cancel")
+    finally:
+        d = dialog()
+        if d is not None:
+            d.destroy()
+        wb._parsers, dm.add_entries, dm.find_duplicates = real_parsers, real_add, real_find
+        wb.submit("smoke candidates query")
+        _pump_events(root, 0.5)
+        view._show_feedback("")
+    return checks, failures
+
+
+def check_library_actions(app: Any, key: str, downloads: Any) -> Tuple[int, List[Tuple[str, str, str, str]]]:
+    """Sorting, playlist folders and the recycle bin (replaced: nothing is moved by this tool)."""
+    checks = 0
+    failures: List[Tuple[str, str, str, str]] = []
+
+    def check(condition: bool, what: str, why: str = "") -> None:
+        nonlocal checks
+        checks += 1
+        if not condition:
+            failures.append((key, "library", what, why))
+
+    view, controller = app.library_view, app.library_view.controller
+    folder = downloads / ("My List " + "很長的清單名稱" * 12)
+    folder.mkdir()
+    song = folder / "in a list.mp3"
+    song.write_bytes(b"x" * 999999)
+    calls: List[Any] = []
+    asked: List[Any] = []
+    answers = {"yes": False, "result": (False, "檔案正在使用中")}
+    real_recycle, real_ask, old_sort = controller._recycle, view.ask_yes_no, controller.sort
+    controller._recycle = lambda *a: (calls.append(a), answers["result"])[1]
+    view.ask_yes_no = lambda t, m: (asked.append((t, m)), answers["yes"])[1]
+
+    def settle(condition: Any) -> bool:
+        end = time.time() + 6
+        while time.time() < end and not condition():
+            _pump_events(app.root, 0.1)
+        return bool(condition())
+
+    try:
+        app.show_page("library")
+        check(settle(lambda: song in view._rows_by_path), "folder_song", "清單資料夾的歌沒有顯示")
+        row = view._rows_by_path.get(song)
+        check(row is not None and "My List" in row._meta_label.cget("text"), "folder_name", "沒有顯示所在資料夾")
+        meta = row._meta_label
+        check(meta._label.winfo_reqwidth() + meta.winfo_x() <= row.winfo_width(), "folder_name_fits", "清單名稱超出列寬")
+        check(view.sort_menu.winfo_reqwidth() <= view.sort_menu.winfo_width() + 2, "sort_menu", "排序選單放不下")
+        view._on_sort("依大小")
+        _pump_events(app.root, 0.4)
+        check(view._row_widgets and view._row_widgets[0]._track.path == song, "sort_size", "依大小排序錯誤")
+        check(app.settings_manager.get("library_sort") == "size", "sort_saved")
+        view._on_sort("依歌名")
+        _pump_events(app.root, 0.4)
+        names = [r._track.name.casefold() for r in sorted(view._row_widgets, key=lambda w: w.winfo_y())]
+        check(names == sorted(names), "sort_name", f"{names}")
+
+        controller.select(song)
+        view._update_selection_ui()
+        _pump_events(app.root, 0.5)
+        for name in ("play_button", "reveal_button", "recycle_button", "close_bar_button"):
+            w = getattr(view, name)
+            right = w.winfo_rootx() + w.winfo_width()
+            check(bool(w.winfo_ismapped()) and right <= app.root.winfo_rootx() + app.root.winfo_width(), name, "元件沒有完整顯示")
+            check(w.winfo_reqwidth() <= w.winfo_width() + 2, f"{name}_text", "文字放不下")
+        title = view.bar_title_label
+        check(title.winfo_rootx() + title.winfo_width() <= view.play_button.winfo_rootx() + 2, "bar_title", "歌名蓋住按鈕")
+        view.recycle_button.invoke()
+        check(len(asked) == 1 and "in a list.mp3" in asked[0][1] and "My List" in asked[0][1], "recycle_question", f"{asked}")
+        check(calls == [], "recycle_no", "按「否」之後仍有動作")
+        answers["yes"] = True
+        view.recycle_button.invoke()
+        check(view.recycle_button.cget("state") == "disabled", "recycle_busy")
+        check(settle(lambda: view.recycle_button.cget("state") == "normal"), "recycle_done")
+        info = os.lstat(song)
+        check(len(calls) == 1 and calls[0] == (song, info.st_size, info.st_mtime), "recycle_call", f"{calls}")
+        _pump_events(app.root, 0.4)
+        check("檔案正在使用中" in view.notice_label.cget("text") and view.notice_label.winfo_ismapped(), "recycle_failed", view.notice_label.cget("text"))
+        check(song in view._rows_by_path, "recycle_failed_row", "失敗時不應從清單消失")
+        answers["result"] = (True, "")
+        song.unlink()
+        view.recycle_button.invoke()
+        check(settle(lambda: song not in view._rows_by_path), "recycle_moved", "移動後仍在清單")
+        check(controller.selected is None and not view.bottom_bar.winfo_ismapped(), "recycle_selection", "移動後仍有選取")
+        check(not view.notice_label.winfo_ismapped(), "recycle_notice", "成功後仍顯示錯誤")
+    finally:
+        controller._recycle, view.ask_yes_no = real_recycle, real_ask
+        if song.exists():
+            song.unlink()
+        folder.rmdir()
+        controller.clear_selection()
+        view._on_sort(dict(view_sorts())[old_sort])
+        view.refresh_list()
+        _pump_events(app.root, 0.6)
+        app.show_page("parse")
+    return checks, failures
+
+
+def view_sorts() -> Any:
+    from ytdlp_gui.gui.library_model import SORTS
+
+    return SORTS
+
+
 def check_engine_banner(app: Any, key: str) -> Tuple[int, List[Tuple[str, str, str, str]]]:
     """Every engine state on the parse page: banner inside the window, text fits, page still usable."""
     from ytdlp_gui.core import engine_service as es
@@ -4822,6 +5048,8 @@ def run_smoke_tests(
             for extra_checks, extra_failures in (
                 check_history_page(app, dim_key, fake_downloads),
                 check_duplicate_prompt(app, dim_key),
+                check_names_and_playlists(app, dim_key),
+                check_library_actions(app, dim_key, fake_downloads),
             ):
                 total_checks += extra_checks
                 failures.extend(extra_failures)

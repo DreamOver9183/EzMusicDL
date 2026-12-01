@@ -12,6 +12,7 @@ from PIL import ImageOps
 
 from ytdlp_gui.core.audio_formats import DEFAULT_AUDIO_FORMAT, get_audio_format
 from ytdlp_gui.gui.components.batch_dialog import BatchDialog
+from ytdlp_gui.gui.components.edit_song_dialog import EditSongDialog
 from ytdlp_gui.gui.components.queue_card import fit_text, scaled_measure
 from ytdlp_gui.gui.components.queue_panel import QueuePanel
 from ytdlp_gui.gui.icons import get_icon, get_placeholder_thumb
@@ -460,7 +461,7 @@ class ParserWorkbenchView(ctk.CTkFrame):
             corner_radius=8,
             height=150,
         )
-        self.thumb_box.grid(row=0, column=0, sticky="ew", pady=(0, 8))
+        self.thumb_box.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 8))
         self.thumb_box.grid_columnconfigure(0, weight=1)
         self.thumb_box.grid_rowconfigure(0, weight=1)
 
@@ -493,17 +494,34 @@ class ParserWorkbenchView(ctk.CTkFrame):
             wraplength=280,
             justify="left",
         )
-        self.preview_title_lbl.grid(row=1, column=0, sticky="w", pady=(0, 2))
+        self.preview_title_lbl.grid(row=1, column=0, columnspan=2, sticky="w", pady=(0, 2))
 
         # 3. Channel label
+        self._channel_font = font(14)
         self.preview_channel_lbl = ctk.CTkLabel(
             self.results_frame,
             text="",
-            font=font(14),
+            font=self._channel_font,
             text_color=COLORS["text_secondary"],
             anchor="w",
         )
         self.preview_channel_lbl.grid(row=2, column=0, sticky="w", pady=(0, 4))
+        # On the picture: the list of candidates below needs every row it can get
+        self.edit_button = ctk.CTkButton(
+            self.thumb_box,
+            text="修改",
+            height=38,
+            width=56,
+            font=font(13),
+            fg_color=COLORS["bg_elevated"],
+            hover_color=COLORS["bg_control_hover"],
+            border_width=1,
+            border_color=COLORS["border_input"],
+            text_color=COLORS["text_primary"],
+            corner_radius=8,
+            command=self._on_edit_song,
+        )
+        self.edit_button.grid(row=0, column=0, sticky="sw", padx=6, pady=6)
 
         # 4. Notice label
         self.notice_lbl = ctk.CTkLabel(
@@ -515,7 +533,7 @@ class ParserWorkbenchView(ctk.CTkFrame):
             wraplength=280,
             justify="left",
         )
-        self.notice_lbl.grid(row=3, column=0, sticky="w", pady=(0, 6))
+        self.notice_lbl.grid(row=3, column=0, columnspan=2, sticky="w", pady=(0, 6))
 
         # 5. Candidate scroll list (for > 1 candidates)
         self.candidates_scroll = ctk.CTkScrollableFrame(
@@ -526,7 +544,7 @@ class ParserWorkbenchView(ctk.CTkFrame):
             scrollbar_button_hover_color=COLORS["border_hairline"],
             height=60,
         )
-        self.candidates_scroll.grid(row=4, column=0, sticky="nsew", pady=(0, 6))
+        self.candidates_scroll.grid(row=4, column=0, columnspan=2, sticky="nsew", pady=(0, 6))
         self.candidates_scroll.grid_columnconfigure(0, weight=1)
 
         # 6. Expand Radio button
@@ -544,7 +562,7 @@ class ParserWorkbenchView(ctk.CTkFrame):
             corner_radius=8,
             command=self._on_expand_radio_clicked,
         )
-        self.expand_radio_btn.grid(row=5, column=0, sticky="w", pady=(4, 0))
+        self.expand_radio_btn.grid(row=5, column=0, columnspan=2, sticky="w", pady=(4, 0))
 
     def _calc_thumb_size(self) -> Tuple[int, int]:
         if self._current_preview_width > 0 and self._current_preview_height > 0:
@@ -644,6 +662,12 @@ class ParserWorkbenchView(ctk.CTkFrame):
 
         self._update_format_buttons_style()
 
+        # Playlist options: only for playlists, off again for every new one
+        self._playlist_shown = ""
+        self.playlist_box = ctk.CTkFrame(self.bottom_controls, fg_color="transparent")
+        self.folder_switch = self._option_switch(self.playlist_box, "存到清單資料夾")
+        self.number_switch = self._option_switch(self.playlist_box, "檔名加曲序")
+
         # Embed thumbnail switch
         initial_cover = bool(self.settings_manager.get("embed_thumbnail", True))
         self.cover_switch = ctk.CTkSwitch(
@@ -679,6 +703,57 @@ class ParserWorkbenchView(ctk.CTkFrame):
         )
         self.submit_button.is_primary_action = True
         self.submit_button.pack(fill="x")
+
+    @staticmethod
+    def _option_switch(parent: Any, text: str) -> ctk.CTkSwitch:
+        switch = ctk.CTkSwitch(
+            parent,
+            text=text,
+            height=38,
+            font=font(13),
+            text_color=COLORS["text_primary"],
+            fg_color=COLORS["bg_input"],
+            progress_color=COLORS["brand_fill"],
+            button_color=COLORS["text_primary"],
+            button_hover_color=COLORS["text_secondary"],
+        )
+        switch.pack(side="left", padx=(0, 10))
+        return switch
+
+    def _sync_playlist_options(self) -> None:
+        title = self.controller.playlist_title
+        if title != self._playlist_shown:
+            self._playlist_shown = title
+            self.folder_switch.deselect()
+            self.number_switch.deselect()
+        if title and not self.playlist_box.winfo_manager():
+            self.playlist_box.pack(anchor="w", pady=(0, 4), before=self.cover_switch)
+        elif not title and self.playlist_box.winfo_manager():
+            self.playlist_box.pack_forget()
+
+    def _fit_channel(self, text: str) -> str:
+        width = self.results_frame.winfo_width() - int(8 * self._get_widget_scaling())
+        if width <= 40:
+            return text
+        return fit_text(text, width, scaled_measure(self.preview_channel_lbl, self._channel_font))
+
+    def _current_entry(self) -> Optional[dict]:
+        candidates, index = self.controller.candidates, self.controller.preview_index
+        return candidates[index] if 0 <= index < len(candidates) else None
+
+    def _on_edit_song(self) -> None:
+        entry = self._current_entry()
+        if entry is None:
+            return
+        url = str(entry.get("url") or "")
+        title, artist = self.controller.edit_of(url)
+
+        def save(new_title: str, new_artist: str) -> None:
+            self.controller.set_edit(url, new_title, new_artist)
+            self._sync_view_state()
+
+        original = str(entry.get("title") or "")
+        EditSongDialog(self, original, str(entry.get("uploader") or ""), title or original, artist, save)
 
     def get_format_key(self) -> str:
         """Return the key of currently selected format."""
@@ -774,7 +849,12 @@ class ParserWorkbenchView(ctk.CTkFrame):
 
         try:
             # Checked for duplicates in the background; the result arrives in _poll_step
-            self.controller.request_selected(audio_format=fmt_key, embed_thumbnail=embed_cov)
+            self.controller.request_selected(
+                audio_format=fmt_key,
+                embed_thumbnail=embed_cov,
+                playlist_folder=bool(self.folder_switch.get()),
+                playlist_numbers=bool(self.number_switch.get()),
+            )
             self._show_feedback("")
             self._sync_view_state()
         except Exception as exc:
@@ -850,6 +930,8 @@ class ParserWorkbenchView(ctk.CTkFrame):
             state="normal" if self.controller.can_submit() else "disabled",
         )
 
+        self._sync_playlist_options()
+
         if phase == "idle":
             if self.controller.notice:
                 self.idle_notice_lbl.configure(text=self.controller.notice)
@@ -874,8 +956,8 @@ class ParserWorkbenchView(ctk.CTkFrame):
             preview_idx = self.controller.preview_index
             if 0 <= preview_idx < len(candidates):
                 item = candidates[preview_idx]
-                self.preview_title_lbl.configure(text=item.get("title", ""))
-                self.preview_channel_lbl.configure(text=item.get("uploader", ""))
+                self.preview_title_lbl.configure(text=self.controller.shown_title(item))
+                self.preview_channel_lbl.configure(text=self._fit_channel(self.controller.shown_artist(item)))
                 self.duration_badge.configure(text=item.get("duration_str", ""))
                 self._update_preview_thumb(item.get("thumbnail", ""))
             else:
@@ -886,13 +968,13 @@ class ParserWorkbenchView(ctk.CTkFrame):
             notice_text = self.controller.notice
             self.notice_lbl.configure(text=notice_text)
             if notice_text:
-                self.notice_lbl.grid(row=3, column=0, sticky="w", pady=(0, 6))
+                self.notice_lbl.grid(row=3, column=0, columnspan=2, sticky="w", pady=(0, 6))
             else:
                 self.notice_lbl.grid_forget()
 
             # Radio expand button
             if self.controller.can_expand_radio:
-                self.expand_radio_btn.grid(row=5, column=0, sticky="w", pady=(4, 0))
+                self.expand_radio_btn.grid(row=5, column=0, columnspan=2, sticky="w", pady=(4, 0))
             else:
                 self.expand_radio_btn.grid_forget()
 
@@ -935,7 +1017,7 @@ class ParserWorkbenchView(ctk.CTkFrame):
             self.candidates_scroll.grid_forget()
             return
 
-        self.candidates_scroll.grid(row=4, column=0, sticky="nsew", pady=(0, 6))
+        self.candidates_scroll.grid(row=4, column=0, columnspan=2, sticky="nsew", pady=(0, 6))
 
         current_ids = [c.get("url") or c.get("id") or str(i) for i, c in enumerate(candidates)]
         selected_set = self.controller.selected

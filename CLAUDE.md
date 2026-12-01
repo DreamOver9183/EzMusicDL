@@ -34,7 +34,7 @@
 - 畫面的判斷邏輯放在不匯入 Tk 的模組（`workbench_controller.py`、`queue_view_model.py`），元件只負責呈現。佇列卡原地更新，不銷毀重建。
 - 畫面只是查看資料時用唯讀取值。`SettingsManager.get_output_directory()` 會建立資料夾、失敗時改寫設定，只在真的要寫入檔案時呼叫。
 - 依像素寬度截斷文字一律用 `queue_card.fit_text` 搭配 `queue_card.scaled_measure`；扣除的固定間距要乘 `_get_widget_scaling()`；`CTkLabel(wraplength=...)` 傳邏輯像素。
-- 「我的音樂」：`library_model.py` 只掃下載資料夾第一層（不遞迴），`library_controller.py` 在背景掃描並丟棄過期結果。
+- 「我的音樂」：`library_model.py` 掃下載資料夾與**一層**子資料夾（播放清單），不遞迴、不跟進連結；「音量標準化」仍只處理第一層。`library_controller.py` 在背景掃描並丟棄過期結果。
 - 修復引擎等需要暫停時用 `DownloadManager.pause_for_maintenance()`／`resume_after_maintenance()`（可恢復）；`stop_all_downloads()` 只用於結束程式。暫停靠「同一鎖區塊內改回 `pending` 並設取消事件」，不要在 worker 內另加狀態判斷。
 - 「音量標準化」是程式中唯一會改寫使用者既有音樂檔的功能：只在使用者按下並確認後執行，規則見 `docs/rgs/specs/M13-normalize.md`。`core/mp3_gain.py`、`core/opus_gain.py` 是只處理 bytes 的純函式；檔案讀寫與替換只在 `core/volume_normalizer.py`；看不懂的結構一律拒絕。
 - 音量刻度與 MP3Gain 相同（89 dB = -18 LUFS）；FFmpeg 量測一律開 `dualmono`。
@@ -47,6 +47,8 @@
 - 批次匯入的項目若馬上開始下載，歌名等資訊由下載本身回報（`apply_info`），不另外取資訊；已經有的值不覆蓋。
 - 下載紀錄只經 `core/history_manager.py`；資料表只增加可為空的欄位，舊版程式要能繼續讀寫；查詢一律在背景執行緒。移除與清除只刪紀錄，不碰音樂檔。
 - 介面加入佇列一律走 `WorkbenchController.request_entries`／`request_batch`（先在背景檢查重複）；重複規則在 `core/duplicate_check.py`（純函式）。檢查失敗時照常加入。
+- 檔名與資料夾名稱凡是來自使用者或網頁文字，一律經 `core/file_names.py`；使用者輸入的文字不放進 yt-dlp 的輸出範本，標籤用 `ytdlp_wrapper.metadata_args()`，改名在 `move_to_output` 階段。歌名建議（`core/title_cleaner.py`）只在使用者按下時套用。
+- 刪除使用者的音樂檔只有一條路：`utils/recycle_bin.py` 移到資源回收筒。程式中不可出現永久刪除使用者音樂檔的程式碼；無法確定會進資源回收筒就拒絕。
 - `bin/` 以外的 yt-dlp（例如 `PATH` 上的）一律不使用。
 - 大量列的表格用 `ttk.Treeview`（不受 CustomTkinter 縮放管理，字型與列高要自己乘縮放）。
 - 通知：背景執行緒只呼叫 `show_success`／`show_error`（只放佇列），顯示由 `NotificationManager.start()` 在主執行緒輪詢。
@@ -188,6 +190,8 @@
 - `root.update()` 不返回，或一次把分批工作全部做完 → 分批的 `after` 在處理事件期間又到期 → 測試分批行為用 `after(…, quit)` 加 `mainloop()`。
 - 測試記錄的呼叫次數偶爾少一筆 → 多個行程同時 append 同一個檔，Windows 上會互相覆蓋 → 在單一行程內記錄。
 - 存檔偶爾沒寫進最後的狀態（重現） → 目標檔剛好被防毒或其他程式開啟，`os.replace` 被拒絕而且沒有重試 → 用 `utils/atomic_replace.py`。
+- `monkeypatch.undo()` 之後的測試程式碼碰到真正的 `data/` 與引擎（重現） → 它會連 fixture 的隔離一起還原 → 用 `monkeypatch.context()`；`test_isolation.py` 會擋下。測試結束後殘留的執行緒也不能啟動引擎（`conftest` 先關閉模組層級的行程追蹤器）。
+- 用 shell heredoc 產生含 `\1` 的正規表示式，寫進檔案變成控制字元 → 反斜線被 shell 吃掉 → 產生程式碼的腳本用檔案工具寫。
 - 首次啟動時主視窗停頓 → `ProcessTracker` 在鎖內啟動行程，防毒掃描大型引擎檔時 `CreateProcess` 要好幾秒，主執行緒讀 `shutting_down` 也要等鎖 → 這兩個旗標不取鎖；關閉時先設旗標再取鎖。
 - 按鈕按下後永遠停用 → 重試後的狀態和之前相同，畫面因「狀態沒變」略過更新 → 重試時先發佈一個中間狀態，並在不忙碌時恢復按鈕。
 - 橫幅第一次顯示時文字是空的 → 綁在外框的 `<Configure>` 發生時，內層標籤還沒有寬度 → 綁在要量寬度的那個元件上。

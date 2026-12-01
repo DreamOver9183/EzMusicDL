@@ -29,12 +29,14 @@ from .audio_formats import (
 from .cookie_manager import CookieManager, cookie_opts_to_cli
 from .cookie_status import CookieStatusTracker
 from .duplicate_check import find_duplicates
+from .file_names import final_stem, sanitize_name
 from .history_manager import HistoryManager, video_id_of
 from .info_fetcher import InfoFetcher, apply_info
 from .input_classifier import classify_youtube_input
 from .task_files import (
     clean_task_dir_keep_partial,
     create_task_dir,
+    is_link,
     move_to_output,
     remove_task_dir,
 )
@@ -58,6 +60,14 @@ def _clamp_concurrent(val) -> int:
         return max(1, min(3, iv))
     except (ValueError, TypeError):
         return 2
+
+
+def _one_line(value) -> str:
+    return " ".join(str(value or "").split())[:300]
+
+
+def _small_int(value, default: int, largest: int) -> int:
+    return value if isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= largest else default
 
 
 class _WriteJsonResult:
@@ -109,6 +119,14 @@ class DownloadItem:
     # program was ended in the middle of it (antivirus): that song is not adjusted automatically again.
     normalizing: bool = False
     skip_normalize: bool = False
+    # What the user typed; empty means: as on YouTube
+    custom_title: str = ""
+    custom_artist: str = ""
+    # Position in a playlist (0: no number) and how many digits it is written with
+    track_number: int = 0
+    track_digits: int = 2
+    # Name of the playlist folder below the download folder; output_path already contains it
+    subfolder: str = ""
 
 
 class DownloadManager:
@@ -345,9 +363,13 @@ class DownloadManager:
         audio_format: Optional[str] = None,
         embed_thumbnail: Optional[bool] = None,
         output_path: Optional[str] = None,
+        subfolder: str = "",
     ) -> List[str]:
         """Add structured track entries non-blockingly without immediate network calls."""
         resolved_output = output_path or self.settings_manager.get_output_directory()
+        folder_name = sanitize_name(subfolder, limit=80) if subfolder else ""
+        if folder_name:
+            resolved_output = str(Path(resolved_output) / folder_name)
 
         if audio_format is None:
             audio_format = self.settings_manager.get("default_audio_format", DEFAULT_AUDIO_FORMAT)
@@ -383,7 +405,8 @@ class DownloadManager:
                 continue
 
             seen_urls.add(url)
-            title_str = str(entry.get("title") or "").strip()
+            custom_title = _one_line(entry.get("custom_title"))
+            title_str = custom_title or str(entry.get("title") or "").strip()
             is_blank = not title_str
             final_title = url if is_blank else title_str
             uploader = str(entry.get("uploader") or "")
@@ -403,6 +426,11 @@ class DownloadManager:
                 audio_format=chosen_format_key,
                 audio_quality_label=quality_label,
                 embed_thumbnail=embed_thumbnail,
+                custom_title=custom_title,
+                custom_artist=_one_line(entry.get("custom_artist")),
+                track_number=_small_int(entry.get("track_number"), 0, 99999),
+                track_digits=_small_int(entry.get("track_digits"), 2, 5),
+                subfolder=folder_name,
             )
             new_items.append(item)
             if is_blank:
@@ -915,6 +943,8 @@ class DownloadManager:
                 )
                 attempt_started = time.perf_counter()
                 try:
+                    if download_item.subfolder and is_link(raw_output_dir):
+                        raise OSError("播放清單資料夾是連結，無法使用")
                     clean_task_dir_keep_partial(raw_output_dir, download_item.id)
                     task_dir = create_task_dir(raw_output_dir, download_item.id)
                 except Exception as e:
@@ -1083,7 +1113,18 @@ class DownloadManager:
 
                         # Move file outside lock
                         output_dir = Path(raw_output_dir)
-                        final_dest = move_to_output(target_file, output_dir)
+                        final_dest = move_to_output(
+                            target_file,
+                            output_dir,
+                            final_stem(
+                                target_file.stem,
+                                str(output_dir.resolve()),
+                                target_file.suffix,
+                                download_item.custom_title,
+                                download_item.track_number,
+                                download_item.track_digits,
+                            ),
+                        )
                         saved_size = final_dest.stat().st_size
                         formatted_size = ytdlp_wrapper.format_bytes(saved_size)
 
@@ -1101,9 +1142,8 @@ class DownloadManager:
 
                             # If title is URL or placeholder, update from final file stem
                             if download_item.title == download_item.url or download_item.title == "未命名歌曲":
-                                final_stem = final_dest.stem
-                                if final_stem:
-                                    download_item.title = final_stem
+                                if final_dest.stem:
+                                    download_item.title = final_dest.stem
 
                             download_item.status = DownloadStatus.COMPLETED
                             download_item.stage = "completed"
@@ -1458,6 +1498,13 @@ class DownloadManager:
                 "0",
             ])
 
+        extra_args.extend(
+            ytdlp_wrapper.metadata_args(
+                title=download_item.custom_title,
+                artist=download_item.custom_artist,
+                track=str(download_item.track_number) if download_item.track_number > 0 else "",
+            )
+        )
         extra_args.extend([
             "--add-metadata",
             "--windows-filenames",

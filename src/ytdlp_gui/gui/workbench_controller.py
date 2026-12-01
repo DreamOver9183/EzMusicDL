@@ -41,6 +41,7 @@ class AddRequest:
     embed_thumbnail: Optional[bool]
     entries: Tuple[dict, ...] = ()
     urls: Tuple[str, ...] = ()
+    subfolder: str = ""
 
     def all_urls(self) -> List[str]:
         return list(self.urls) or [str(e.get("url") or "") for e in self.entries]
@@ -173,23 +174,70 @@ class WorkbenchController:
         self._prompts: List[DuplicatePrompt] = []
         self._add_message: Optional[Tuple[str, bool]] = None
         self._checking = 0
+        # Changed titles and artists by URL, until the next search
+        self._edits: Dict[str, Tuple[str, str]] = {}
+        self._playlist_title = ""
+
+    # -- title, artist, playlist ---------------------------------------------------------------------
+
+    def edit_of(self, url: str) -> Tuple[str, str]:
+        """(title, artist) as changed by the user; empty strings mean unchanged."""
+        return self._edits.get(url, ("", ""))
+
+    def set_edit(self, url: str, title: str, artist: str) -> None:
+        if title or artist:
+            self._edits[url] = (title, artist)
+        else:
+            self._edits.pop(url, None)
+
+    def shown_title(self, entry: dict) -> str:
+        return self.edit_of(str(entry.get("url") or ""))[0] or str(entry.get("title") or "")
+
+    def shown_artist(self, entry: dict) -> str:
+        return self.edit_of(str(entry.get("url") or ""))[1] or str(entry.get("uploader") or "")
+
+    @property
+    def playlist_title(self) -> str:
+        """Title of the playlist whose songs are shown, "" for a search or a single song."""
+        return self._playlist_title if self._phase == "results" else ""
 
     # -- adding to the queue ----------------------------------------------------------------------
 
     def request_entries(
-        self, entries: List[dict], audio_format: Optional[str] = None, embed_thumbnail: Optional[bool] = None
+        self,
+        entries: List[dict],
+        audio_format: Optional[str] = None,
+        embed_thumbnail: Optional[bool] = None,
+        subfolder: str = "",
     ) -> int:
         """Add songs after a duplicate check. Returns how many are being checked."""
-        return self._request(AddRequest(audio_format, embed_thumbnail, entries=self._unique_entries(entries)))
+        return self._request(
+            AddRequest(audio_format, embed_thumbnail, entries=self._unique_entries(entries), subfolder=subfolder)
+        )
 
     def request_selected(
-        self, audio_format: Optional[str] = None, embed_thumbnail: Optional[bool] = None
+        self,
+        audio_format: Optional[str] = None,
+        embed_thumbnail: Optional[bool] = None,
+        playlist_folder: bool = False,
+        playlist_numbers: bool = False,
     ) -> int:
-        """Add the selected (or previewed) songs after a duplicate check."""
-        count = self.request_entries(self._chosen_entries(), audio_format, embed_thumbnail)
+        """Add the selected (or previewed) songs, with the changes of the user, after a duplicate check."""
+        entries = [self._with_changes(e, playlist_numbers) for e in self._chosen_entries()]
+        subfolder = self.playlist_title if playlist_folder else ""
+        count = self.request_entries(entries, audio_format, embed_thumbnail, subfolder)
         if count:
             self.clear_selection()
         return count
+
+    def _with_changes(self, entry: dict, numbered: bool) -> dict:
+        title, artist = self.edit_of(str(entry.get("url") or ""))
+        changed = dict(entry, custom_title=title, custom_artist=artist)
+        index = entry.get("playlist_index")
+        if numbered and self.playlist_title and isinstance(index, int):
+            largest = max((e.get("playlist_index") or 0) for e in self._candidates)
+            changed.update(track_number=index, track_digits=len(str(largest)))
+        return changed
 
     def request_batch(
         self, text: str, audio_format: Optional[str] = None, embed_thumbnail: Optional[bool] = None
@@ -238,8 +286,12 @@ class WorkbenchController:
                     list(request.urls), audio_format=request.audio_format, embed_thumbnail=request.embed_thumbnail
                 )
             elif request.entries:
+                extra = {"subfolder": request.subfolder} if request.subfolder else {}
                 added = self.download_manager.add_entries(
-                    list(request.entries), audio_format=request.audio_format, embed_thumbnail=request.embed_thumbnail
+                    list(request.entries),
+                    audio_format=request.audio_format,
+                    embed_thumbnail=request.embed_thumbnail,
+                    **extra,
                 )
             else:
                 added = []
@@ -508,6 +560,7 @@ class WorkbenchController:
             self._result_queue.put((seq, ("error", diag)))
             return
 
+        playlist_title = str(getattr(playlist_result, "title", "") or "")
         notices: List[str] = []
         if getattr(playlist_result, "truncated", False):
             notices.append("僅顯示前 50 首")
@@ -516,7 +569,7 @@ class WorkbenchController:
             notices.append(f"已略過 {skipped} 個私人或已刪除的項目")
         notice_text = " · ".join(notices)
 
-        self._result_queue.put((seq, ("results", entries, False, "", notice_text)))
+        self._result_queue.put((seq, ("results", entries, False, "", notice_text, playlist_title)))
 
     def poll(self) -> bool:
         """Poll queued background results on main thread. Returns True if state changed."""
@@ -567,6 +620,8 @@ class WorkbenchController:
                 self._can_expand_radio = payload[2]
                 self._radio_original_url = payload[3]
                 self._notice = payload[4]
+                self._playlist_title = payload[5] if len(payload) > 5 else ""
+                self._edits = {}
                 self._selected.clear()
                 self._preview_index = 0
                 self._error = None
