@@ -583,6 +583,118 @@ def test_first_installation_does_not_wait_for_searches(engines):
             t.join(5)
 
 
+@pytest.mark.parametrize(
+    "users, group",
+    [("_FFMPEG_USERS", g) for g in ("download", "loudness", "engine")]
+    + [("_DENO_USERS", g) for g in ("download", "parse", "info", "engine")],
+)
+def test_installation_waits_for_everybody_who_uses_the_file(engines, monkeypatch, users, group):
+    (engines.bin / "x.exe").write_bytes(b"old")
+    (engines.bin / "x.exe.tmp").write_bytes(b"new")
+    monkeypatch.setattr(binary_manager, "_IDLE_WAIT_S", 0.3)
+    proc = process_tracker.tracker.spawn([sys.executable, "-c", "import time; time.sleep(30)"], group=group)
+    try:
+        with pytest.raises(binary_manager.EngineInUse):
+            binary_manager._install_when_unused(
+                {engines.bin / "x.exe.tmp": engines.bin / "x.exe"}, getattr(binary_manager, users), None
+            )
+    finally:
+        process_tracker.tracker.terminate_group(group)
+        proc.wait(10)
+        process_tracker.tracker.release(proc)
+    assert (engines.bin / "x.exe").read_bytes() == b"old"
+
+
+def test_one_existing_file_of_the_pair_is_waited_for(engines, monkeypatch):
+    (engines.bin / "ffmpeg.exe").write_bytes(b"old")
+    staged = {engines.bin / f"{n}.tmp": engines.bin / n for n in ("ffmpeg.exe", "ffprobe.exe")}
+    for path in staged:
+        path.write_bytes(b"new")
+    monkeypatch.setattr(binary_manager, "_IDLE_WAIT_S", 0.3)
+    busy = hold_busy()
+    try:
+        with pytest.raises(binary_manager.EngineInUse):
+            binary_manager._install_when_unused(staged, binary_manager._FFMPEG_USERS, None)
+    finally:
+        let_go(busy)
+
+
+def test_file_held_by_another_program_is_not_waited_for_long(engines, monkeypatch):
+    monkeypatch.setattr(binary_manager, "_HELD_WAIT_S", 0.5)
+    monkeypatch.setattr(binary_manager, "_IDLE_WAIT_S", 30.0)
+    (engines.bin / "x.exe").write_bytes(b"old")
+    (engines.bin / "x.exe.tmp").write_bytes(b"new")
+    began = time.monotonic()
+    with open(engines.bin / "x.exe", "rb"):
+        with pytest.raises(binary_manager.EngineInUse):
+            binary_manager._install_when_unused({engines.bin / "x.exe.tmp": engines.bin / "x.exe"}, (), None)
+    assert 0.4 < time.monotonic() - began < 5
+
+
+@pytest.mark.parametrize("program", ["ffmpeg", "deno"])
+def test_installation_can_be_cancelled_while_it_waits(engines, monkeypatch, program):
+    import hashlib
+    import io
+    import zipfile
+
+    data = io.BytesIO()
+    with zipfile.ZipFile(data, "w") as z:
+        for n in ("ffmpeg.exe", "ffprobe.exe", "deno.exe"):
+            z.writestr(n if n == "deno.exe" else f"b/{n}", BIG)
+    digest = hashlib.sha256(data.getvalue()).hexdigest()
+    monkeypatch.setattr(binary_manager, "_fetch_text", lambda *a, **k: digest)
+    monkeypatch.setattr(binary_manager, "_download_file", lambda u, dest, **k: (dest.write_bytes(data.getvalue()), digest)[1])
+    monkeypatch.setattr(binary_manager, "_IDLE_WAIT_S", 15.0)
+    engines.put("ffmpeg.exe", "ffprobe.exe", "deno.exe")
+    cancel = threading.Event()
+    busy = hold_busy()
+    threading.Timer(0.5, cancel.set).start()
+    began = time.monotonic()
+    install = getattr(binary_manager, f"_download_and_extract_{program}")
+    try:
+        with pytest.raises(EngineCancelled):
+            install(engines.bin, lambda m, p: None, cancel=cancel)
+    finally:
+        let_go(busy)
+    assert time.monotonic() - began < 8
+
+
+def test_closing_ends_the_wait_for_a_repair(engines, make):
+    started, _ = gate_stage(engines)
+    service = make()
+    service.start()
+    assert started.wait(5)
+    process_tracker.tracker.begin_maintenance()
+    service._cancel.set()
+    time.sleep(0.2)
+    service.shutdown()
+    assert wait_for(lambda: not service._running, 3)
+    process_tracker.tracker.end_maintenance()
+
+
+@pytest.mark.parametrize("first", [3, 4])
+def test_restoring_goes_on_after_another_failure(engines, monkeypatch, first):
+    """Two failures in a row: whatever could not be put back is put back at the next start."""
+    for n in ("ffmpeg.exe", "ffprobe.exe"):
+        (engines.bin / n).write_bytes(b"old")
+        (engines.bin / f"{n}.tmp").write_bytes(b"new")
+    real, count = os.replace, [0]
+
+    def replace(a, b):
+        count[0] += 1
+        if count[0] in (first, first + 1):
+            raise PermissionError("held")
+        real(a, b)
+
+    with monkeypatch.context() as m:
+        m.setattr(binary_manager.os, "replace", replace)
+        with pytest.raises(PermissionError):
+            binary_manager._swap_files({engines.bin / f"{n}.tmp": engines.bin / n for n in ("ffmpeg.exe", "ffprobe.exe")})
+    assert (engines.bin / "ffprobe.exe").read_bytes() == b"old"
+    binary_manager.remove_partial_downloads()
+    assert (engines.bin / "ffmpeg.exe").is_file() and (engines.bin / "ffprobe.exe").is_file()
+
+
 def test_pair_is_replaced_completely_or_not_at_all(engines, monkeypatch):
     for n in ("ffmpeg.exe", "ffprobe.exe"):
         (engines.bin / n).write_bytes(b"old " + n.encode())
@@ -928,15 +1040,13 @@ def test_replacement_that_hangs_does_not_block_closing(tmp_path, monkeypatch):
     from ytdlp_gui.core import settings_manager as sm
 
     go_on = threading.Event()
-    name = "replace_file" if hasattr(sm, "replace_file") else None
-    if name:
-        monkeypatch.setattr(sm, name, lambda a, b: go_on.wait(10))
-    else:
-        monkeypatch.setattr(sm.os, "replace", lambda a, b: go_on.wait(10))
-    started = time.monotonic()
-    assert sm._write_json_with_timeout(tmp_path / "s.json", {}, timeout=0.2) is False
-    assert time.monotonic() - started < 2
-    go_on.set()
+    asked = threading.Event()
+    with monkeypatch.context() as m:
+        m.setattr(sm.os, "replace", lambda a, b: (asked.set(), go_on.wait(10)))
+        started = time.monotonic()
+        assert sm._write_json_with_timeout(tmp_path / "s.json", {}, timeout=0.2) is False
+        assert time.monotonic() - started < 2 and asked.is_set()
+        go_on.set()
 
 
 def test_settings_are_saved_one_after_the_other_with_the_newest_state(monkeypatch):

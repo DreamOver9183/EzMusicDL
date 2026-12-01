@@ -10,6 +10,7 @@ from dataclasses import dataclass, replace
 import logging
 import queue
 import threading
+import time
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 from ytdlp_gui.core.duplicate_check import describe_duplicates
@@ -42,6 +43,7 @@ class AddRequest:
     entries: Tuple[dict, ...] = ()
     urls: Tuple[str, ...] = ()
     subfolder: str = ""
+    requested_at: float = 0.0
 
     def all_urls(self) -> List[str]:
         return list(self.urls) or [str(e.get("url") or "") for e in self.entries]
@@ -172,7 +174,7 @@ class WorkbenchController:
         # Adding looks for duplicates first, in the background. Independent of the search in progress.
         self._checked: "queue.Queue[Tuple[AddRequest, Dict[int, str]]]" = queue.Queue()
         self._prompts: List[DuplicatePrompt] = []
-        self._add_message: Optional[Tuple[str, bool]] = None
+        self._add_messages: List[Tuple[str, bool]] = []
         self._checking = 0
         # Changed titles and artists by URL, until the next search
         self._edits: Dict[str, Tuple[str, str]] = {}
@@ -251,6 +253,7 @@ class WorkbenchController:
         urls = request.all_urls()
         if not urls or self._shutdown:
             return 0
+        request = replace(request, requested_at=time.time())
         self._checking += 1
 
         def work() -> None:
@@ -264,6 +267,16 @@ class WorkbenchController:
         return len(urls)
 
     @property
+    def checking(self) -> bool:
+        """Songs are being looked up before they are added."""
+        return self._checking > 0
+
+    @property
+    def unanswered_count(self) -> int:
+        """Songs that would be lost if the program were closed now."""
+        return sum(len(p.request.all_urls()) for p in self._prompts) + self._checking
+
+    @property
     def duplicate_prompt(self) -> Optional[DuplicatePrompt]:
         return self._prompts[0] if self._prompts else None
 
@@ -272,12 +285,24 @@ class WorkbenchController:
         if not self._prompts or self._shutdown:
             return
         prompt = self._prompts.pop(0)
-        if choice == "all":
-            self._commit(prompt.request)
-        elif choice == "skip":
-            self._commit(prompt.request.without(prompt.duplicates), skipped=len(prompt.duplicates))
+        if choice not in ("all", "skip"):
+            self._add_messages.append(("已取消加入", False))
+            return
+        # A prompt can stay unanswered for long while other songs are added
+        duplicates = {**self._new_duplicates(prompt.request), **prompt.duplicates}
+        if choice == "skip":
+            self._commit(prompt.request.without(duplicates), skipped=len(duplicates))
+        elif len(duplicates) > len(prompt.duplicates):
+            # "All" was the answer to another question
+            text = describe_duplicates(len(prompt.request.all_urls()), duplicates)
+            self._prompts.insert(0, DuplicatePrompt(prompt.request, duplicates, text))
         else:
-            self._add_message = ("已取消加入", False)
+            self._commit(prompt.request)
+
+    def _new_duplicates(self, request: AddRequest) -> Dict[int, str]:
+        return self.download_manager.find_new_duplicates(
+            request.all_urls(), request.audio_format, request.requested_at
+        )
 
     def _commit(self, request: AddRequest, skipped: int = 0) -> None:
         try:
@@ -297,16 +322,21 @@ class WorkbenchController:
                 added = []
         except Exception as exc:
             logger.error("加入佇列失敗: %s", type(exc).__name__)
-            self._add_message = ("加入失敗，請稍後再試", True)
+            self._add_messages.append(("加入失敗，請稍後再試", True))
+            return
+        if not added and not skipped:
             return
         text = f"已加入 {len(added)} 首"
         if skipped:
             text += f"，略過 {skipped} 首重複"
-        self._add_message = (text, False)
+        self._add_messages.append((text, False))
 
     def pop_add_message(self) -> Optional[Tuple[str, bool]]:
-        message, self._add_message = self._add_message, None
-        return message
+        """Everything that happened since the last call, and whether something failed."""
+        messages, self._add_messages = self._add_messages, []
+        if not messages:
+            return None
+        return "；".join(text for text, _ in messages), any(failed for _, failed in messages)
 
     def _poll_checked(self) -> bool:
         changed = False
@@ -314,6 +344,8 @@ class WorkbenchController:
             request, duplicates = self._checked.get_nowait()
             self._checking -= 1
             changed = True
+            # Something may have been added while this was looked up, e.g. by a double click
+            duplicates = {**self._new_duplicates(request), **duplicates}
             if duplicates:
                 text = describe_duplicates(len(request.all_urls()), duplicates)
                 self._prompts.append(DuplicatePrompt(request, duplicates, text))

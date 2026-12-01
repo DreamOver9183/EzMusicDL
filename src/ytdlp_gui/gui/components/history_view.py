@@ -448,7 +448,9 @@ class HistoryView(ctk.CTkFrame):
         if not ok and record.output_path:
             ok, message = shell_actions.open_folder(record.output_path)
         if not ok:
-            self._notice = message or "找不到檔案或資料夾"
+            message = message or "找不到檔案或資料夾"
+        # Also when the folder was opened: the file itself may be gone
+        self._notice = message
         self._sync()
 
     def _on_again(self) -> None:

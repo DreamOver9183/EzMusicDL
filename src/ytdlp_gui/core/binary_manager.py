@@ -229,6 +229,7 @@ def _verify_checksum(actual: str, expected: str, file_name: str) -> None:
 
 
 _IDLE_WAIT_S = 600.0
+_HELD_WAIT_S = 10.0
 
 
 class EngineInUse(RuntimeError):
@@ -249,6 +250,7 @@ def _install_when_unused(
         _swap_files(files)
 
     end = time.monotonic() + _IDLE_WAIT_S
+    held = False
     while True:
         _check_cancelled(cancel)
         if tracker.shutting_down:
@@ -258,8 +260,10 @@ def _install_when_unused(
             if tracker.run_when_idle(put, groups=() if unused else users):
                 return
         except OSError as e:
-            # Held by a program that is not ours; the old files are back
+            # Held by a program that is not ours; the old files are back. That ends soon or not at all.
             logger.info("引擎檔案暫時無法替換: %s", type(e).__name__)
+            end = min(end, time.monotonic() + _HELD_WAIT_S) if not held else end
+            held = True
         if time.monotonic() > end:
             raise EngineInUse("引擎使用中，暫時無法替換")
         time.sleep(0.2)
@@ -279,11 +283,14 @@ def _swap_files(files: Dict[Path, Path]) -> None:
             os.replace(staged, target)
             placed.append(target)
     except OSError:
-        for staged, target in files.items():
-            if target in placed:
-                os.replace(target, staged)
-        for target, old in aside.items():
-            os.replace(old, target)
+        back = [(target, staged) for staged, target in files.items() if target in placed]
+        back += [(old, target) for target, old in aside.items()]
+        for source, place in back:
+            try:
+                os.replace(source, place)
+            except OSError as e:
+                # The others must be restored anyway; remove_partial_downloads() tries this one again
+                logger.warning("無法復原引擎檔案 %s: %s", place.name, type(e).__name__)
         raise
     for old in aside.values():
         try:

@@ -3386,6 +3386,50 @@ def check_duplicate_prompt(app: Any, key: str) -> Tuple[int, List[Tuple[str, str
         _pump_events(app.root, 0.5)
         check(len(added) == 1 and not view.duplicate_banner.winfo_ismapped(), "none", "沒有重複時應直接加入")
         check("已加入 3 首" in view.feedback_label.cget("text"), "feedback", view.feedback_label.cget("text"))
+
+        # Two questions in a row: a double click answers only the first one
+        reason["n"] = 1
+        del added[:]
+        controller.request_entries(entries)
+        controller.request_entries(entries[:2])
+        _pump_events(app.root, 0.6)
+        view.dup_all_btn.invoke()
+        view.dup_all_btn.invoke()
+        check([len(a) for a in added] == [3] and controller.duplicate_prompt is not None, "double_click", f"{added}")
+        # Closing now would lose those songs
+        import tkinter.messagebox as mb
+
+        asked: List[str] = []
+        real_ask = mb.askyesno
+        mb.askyesno = lambda title, *a, **k: (asked.append(title), False)[1]
+        try:
+            app.on_closing()
+        finally:
+            mb.askyesno = real_ask
+        check(asked == ["還有歌曲沒有加入"] and bool(app.root.winfo_exists()), "closing", f"{asked}")
+        _pump_events(app.root, 0.8)
+        view.dup_cancel_btn.invoke()
+        check(controller.duplicate_prompt is None and len(added) == 1, "second_answer", f"{added}")
+
+        # The main button: the text says what is going on until the check has ended
+        reason["n"] = 0
+        del added[:]
+        go_on = threading.Event()
+        dm.find_duplicates = lambda urls, f=None: (go_on.wait(10), {})[1]
+        controller._candidates, controller._phase = list(entries), "results"
+        controller._selected.update((0, 2))
+        view._sync_view_state()
+        _pump_events(app.root, 0.2)
+        view.submit_button.invoke()
+        _pump_events(app.root, 0.4)
+        check("正在檢查" in view.feedback_label.cget("text") and added == [], "checking", view.feedback_label.cget("text"))
+        go_on.set()
+        _pump_events(app.root, 0.5)
+        check(added == [[entries[0]["url"], entries[2]["url"]]], "submit", f"{added}")
+        check("已加入 2 首" in view.feedback_label.cget("text"), "submit_text", view.feedback_label.cget("text"))
+        controller._candidates, controller._phase = [], "idle"
+        controller.clear_selection()
+        view._sync_view_state()
     finally:
         dm.find_duplicates, dm.add_entries = real_find, real_add
         view._show_feedback("")

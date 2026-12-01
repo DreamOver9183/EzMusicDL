@@ -8,9 +8,11 @@ file cannot be used, history is switched off and downloads go on without it.
 
 import json
 import logging
+import os
 import sqlite3
 import threading
 import time
+import uuid
 from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
@@ -65,6 +67,9 @@ def _format_of(format_info: Optional[str]) -> str:
         return ""
 
 
+_MAX_WORDS = 20  # SQLite limits the depth of an expression
+
+
 def _like(text: str) -> str:
     escaped = text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
     return f"%{escaped}%"
@@ -80,34 +85,53 @@ class HistoryManager:
         # One writer at a time inside this program; another program version may hold the file too
         self._lock = threading.Lock()
         self.available = False
-        self.init_database()
+        # The file was held by somebody at the start. The next use tries again.
+        self._locked_at_start = False
+        # Called on the main thread while the program starts, so it must not wait for long
+        self.init_database(timeout=1.0)
 
-    def _connect(self):
-        return closing(sqlite3.connect(self.db_path, timeout=5.0))
+    def _connect(self, timeout: float = 5.0):
+        return closing(sqlite3.connect(self.db_path, timeout=timeout))
 
-    def init_database(self) -> None:
+    def init_database(self, timeout: float = 5.0) -> None:
         try:
             self.db_path.parent.mkdir(parents=True, exist_ok=True)
-            with self._lock, self._connect() as conn:
-                self._upgrade(conn)
-            self.available = True
+            with self._lock, self._connect(timeout) as conn:
+                self._locked_at_start = False
+                if self._needs_upgrade(conn):
+                    self._upgrade(conn, timeout)
+                self.available = True
+        except sqlite3.OperationalError as e:
+            self.available = False
+            self._locked_at_start = any(word in str(e).lower() for word in ("locked", "busy"))
+            self.logger.error("下載紀錄暫時無法使用，下載不受影響: %s", e)
         except Exception as e:
             # Nothing was changed: the upgrade is one transaction
             self.available = False
             self.logger.error("下載紀錄無法使用，下載不受影響: %s: %s", type(e).__name__, e)
 
-    def _upgrade(self, conn: sqlite3.Connection) -> None:
+    def _needs_upgrade(self, conn: sqlite3.Connection) -> bool:
+        """Only reads: usually there is nothing to do, and nobody has to be waited for."""
         version = conn.execute("PRAGMA user_version").fetchone()[0]
-        if version > SCHEMA_VERSION:
+        if version != SCHEMA_VERSION:
             # A newer program made it; newer columns are nullable, so it can be used as it is
-            return
-        existing = {row[1] for row in conn.execute("PRAGMA table_info(downloads)")}
-        missing = [name for name in _NEW_COLUMNS if name not in existing]
-        if existing and missing:
-            self._backup(conn)
+            return version < SCHEMA_VERSION
+        # Rows that an older program version wrote since the last start
+        return conn.execute("SELECT 1 FROM downloads WHERE video_id IS NULL LIMIT 1").fetchone() is not None
+
+    @staticmethod
+    def _columns(conn: sqlite3.Connection) -> set:
+        return {row[1] for row in conn.execute("PRAGMA table_info(downloads)")}
+
+    def _upgrade(self, conn: sqlite3.Connection, timeout: float) -> None:
+        existing = self._columns(conn)
+        if existing and not existing.issuperset(_NEW_COLUMNS):
+            self._backup(conn, timeout)
         conn.isolation_level = None
         conn.execute("BEGIN IMMEDIATE")
         try:
+            # Again, now that nobody else can change it: another instance may have been faster
+            missing = [name for name in _NEW_COLUMNS if name not in self._columns(conn)]
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS downloads (
@@ -135,15 +159,30 @@ class HistoryManager:
             conn.execute("ROLLBACK")
             raise
 
-    def _backup(self, conn: sqlite3.Connection) -> None:
+    def _backup(self, conn: sqlite3.Connection, timeout: float) -> None:
         """Copy of the file as the older program left it. An existing copy is never replaced."""
         target = self.db_path.with_name(BACKUP_NAME)
         if target.exists():
             return
-        with closing(sqlite3.connect(target)) as copy:
-            conn.backup(copy)
+        end = time.monotonic() + timeout + 5.0
+
+        def give_up(status: int, remaining: int, total: int) -> None:
+            # sqlite3 waits without limit for somebody who holds the file
+            if time.monotonic() > end:
+                raise sqlite3.OperationalError("database is locked (backup)")
+
+        unfinished = target.with_name(f"{target.name}.{uuid.uuid4().hex}.tmp")
+        try:
+            with closing(sqlite3.connect(unfinished)) as copy:
+                conn.backup(copy, pages=256, progress=give_up, sleep=0.05)
+            if not target.exists():
+                os.rename(unfinished, target)
+        finally:
+            unfinished.unlink(missing_ok=True)
 
     def _run(self, what: str, default: Any, action) -> Any:
+        if not self.available and self._locked_at_start:
+            self.init_database()
         if not self.available:
             return default
         try:
@@ -177,6 +216,8 @@ class HistoryManager:
             item.audio_format or _FORMAT_BY_EXTENSION["mp3"],
             item.uploader,
         )
+        # Half a surrogate pair cannot be stored, and would cost the whole record
+        values = tuple(v.encode("utf-8", "replace").decode("utf-8") if isinstance(v, str) else v for v in values)
         self._run(
             "寫入下載紀錄",
             None,
@@ -228,7 +269,7 @@ class HistoryManager:
         if status:
             conditions.append("status = ?")
             values.append(status)
-        for word in text.split():
+        for word in text.split()[:_MAX_WORDS]:
             conditions.append("(title LIKE ? ESCAPE '\\' OR uploader LIKE ? ESCAPE '\\')")
             values.extend([_like(word)] * 2)
         where = " AND ".join(conditions)

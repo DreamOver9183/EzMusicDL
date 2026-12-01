@@ -5,6 +5,7 @@ Replaces legacy MusicSearchView (Milestone M8).
 """
 
 import logging
+import time
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 import customtkinter as ctk
@@ -20,6 +21,9 @@ from ytdlp_gui.gui.theme import COLORS, font, mono_font
 from ytdlp_gui.gui.workbench_controller import clipboard_prompt_candidate
 
 logger = logging.getLogger(__name__)
+
+CHECKING_TEXT = "正在檢查是否重複…"
+PROMPT_LOCK_S = 0.6
 
 
 def compute_preview_height(available_height: int, has_candidates: bool) -> int:
@@ -855,7 +859,7 @@ class ParserWorkbenchView(ctk.CTkFrame):
                 playlist_folder=bool(self.folder_switch.get()),
                 playlist_numbers=bool(self.number_switch.get()),
             )
-            self._show_feedback("")
+            self._show_feedback(CHECKING_TEXT if self.controller.checking else "")
             self._sync_view_state()
         except Exception as exc:
             logger.error("加入佇列失敗: %s", type(exc).__name__)
@@ -1146,7 +1150,13 @@ class ParserWorkbenchView(ctk.CTkFrame):
         message = self.controller.pop_add_message()
         if message is not None:
             self._show_feedback(message[0], is_error=message[1])
+        elif not self.controller.checking and self.feedback_label.cget("text") == CHECKING_TEXT:
+            self._show_feedback("")
         prompt = self.controller.duplicate_prompt
+        if prompt is not self._shown_prompt:
+            # The next question appears under the mouse pointer: a double click must not answer it too
+            self._prompt_locked_until = time.monotonic() + PROMPT_LOCK_S if self._shown_prompt is not None else 0.0
+            self._shown_prompt = prompt
         if prompt is None:
             self.duplicate_banner.grid_forget()
             return
@@ -1167,7 +1177,12 @@ class ParserWorkbenchView(ctk.CTkFrame):
             if self.dup_label.cget("text") != fitted:
                 self.dup_label.configure(text=fitted)
 
+    _shown_prompt: Any = None
+    _prompt_locked_until = 0.0
+
     def _on_duplicates(self, choice: str) -> None:
+        if time.monotonic() < self._prompt_locked_until:
+            return
         self.controller.resolve_duplicates(choice)
         self._sync_duplicates()
 

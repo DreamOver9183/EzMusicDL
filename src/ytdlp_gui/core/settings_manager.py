@@ -25,17 +25,21 @@ def _write_json_with_timeout(path: Path, data: Dict[str, Any], timeout: float = 
     commit_lock = threading.Lock()
     temp = path.with_name(f"{path.name}.{uuid.uuid4().hex}.tmp")
 
+    def commit(source, target):
+        # A write that comes too late must not replace newer settings
+        with commit_lock:
+            if abandoned[0]:
+                raise TimeoutError("too late")
+            os.replace(source, target)
+            result[0] = True
+
     def _do_write():
         try:
             with open(temp, "w", encoding="utf-8") as f:
                 json.dump(data, f, indent=2, ensure_ascii=False)
                 f.flush()
                 os.fsync(f.fileno())
-            # A write that comes too late must not replace newer settings
-            with commit_lock:
-                if not abandoned[0]:
-                    replace_file(temp, path)
-                    result[0] = True
+            replace_file(temp, path, commit)
         except Exception:
             pass
         finally:

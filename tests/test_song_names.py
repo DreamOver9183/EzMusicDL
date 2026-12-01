@@ -350,6 +350,9 @@ class Manager:
     def __init__(self):
         self.added = []
 
+    def find_new_duplicates(self, urls, audio_format, since):
+        return {}
+
     def find_duplicates(self, urls, audio_format=None):
         return {}
 

@@ -467,6 +467,23 @@ class DownloadManager:
             self.logger.error("檢查重複下載失敗: %s", type(e).__name__)
             return {}
 
+    def find_new_duplicates(self, urls: List[str], audio_format: Optional[str], since: float) -> Dict[int, str]:
+        """
+        Like find_duplicates, but only what is waiting in the queue now or was added after `since`. Reads
+        nothing but memory, so it may be called on the main thread right before songs are added.
+        """
+        try:
+            wanted = audio_format or self.settings_manager.get("default_audio_format", DEFAULT_AUDIO_FORMAT)
+            items = [
+                item
+                for item in self.get_snapshot()
+                if item.status in (DownloadStatus.PENDING, DownloadStatus.DOWNLOADING) or item.created_at >= since
+            ]
+            return find_duplicates(urls, get_audio_format(wanted).key, items, [], lambda path: True)
+        except Exception as e:
+            self.logger.error("檢查重複下載失敗: %s", type(e).__name__)
+            return {}
+
     def get_queue(self) -> List[DownloadItem]:
         with self.queue_lock:
             return self.download_queue.copy()
@@ -1401,8 +1418,10 @@ class DownloadManager:
             item.stage = "normalizing"
             item.normalizing = True
         try:
-            # On disk before the first byte is changed
-            self._save_queue_now()
+            # On disk before the first byte is changed. Without the mark, a program that is ended while
+            # it adjusts this song would do so again at every start.
+            if not self._save_queue_now():
+                return auto_normalize.NOTE_PREFIX
             self._notify_progress_change(item.id)
             self._notify_listeners("updated", item.id)
             return auto_normalize.normalize_download(path, self.settings_manager, cancel_event)
@@ -1654,7 +1673,7 @@ class DownloadManager:
             return
         self._save_queue_now()
 
-    def _save_queue_now(self):
+    def _save_queue_now(self) -> bool:
         # The snapshot is taken under _save_lock, so an older state can never replace a newer one
         try:
             self.queue_file.parent.mkdir(parents=True, exist_ok=True)
@@ -1676,7 +1695,8 @@ class DownloadManager:
                 res = self._write_json_with_timeout(self.queue_file, queue_data)
                 if res.status == "success":
                     flush_logs()
-                elif res.status == "timeout":
+                    return True
+                if res.status == "timeout":
                     self.logger.warning("寫入下載佇列逾時")
                 else:
                     self.logger.error(
@@ -1686,6 +1706,7 @@ class DownloadManager:
                     )
         except Exception as e:
             self.logger.error("儲存下載佇列失敗: %s", e)
+        return False
 
     def _remove_items(self, predicate: Callable[[DownloadItem], bool]) -> int:
         """

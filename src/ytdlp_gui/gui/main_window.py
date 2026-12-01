@@ -100,6 +100,7 @@ class YTDLPGUIApp:
         self._latest_update_info: Optional[dict] = None
         self._update_banner_dismissed = False
         self._last_completed_count = 0
+        self._last_finished_count = 0
         self.current_page = "parse"
 
         self.root = ctk.CTk()
@@ -466,7 +467,10 @@ class YTDLPGUIApp:
             # If completed tasks increased, refresh library so resumed songs show up
             if completed > self._last_completed_count:
                 self.library_view.refresh_list()
+            if self.current_page == "history" and completed + failed != self._last_finished_count:
+                self.history_controller.refresh()
             self._last_completed_count = completed
+            self._last_finished_count = completed + failed
 
             if any(evt == "engine" for evt, _ in events):
                 self._sync_engine()
@@ -685,6 +689,14 @@ class YTDLPGUIApp:
                 confirm = messagebox.askyesno(
                     "仍有歌曲正在下載",
                     f"目前還有 {active_downloads} 首歌曲正在下載中。\n確定要停止下載並關閉視窗嗎？未完成的下載會在下次開啟時繼續。",
+                    parent=self.root,
+                )
+                if not confirm:
+                    return
+            if self.workbench_controller.unanswered_count:
+                confirm = messagebox.askyesno(
+                    "還有歌曲沒有加入",
+                    "有歌曲正在檢查是否重複，或等您選擇要不要加入。\n確定要關閉視窗嗎？這些歌曲不會加入佇列。",
                     parent=self.root,
                 )
                 if not confirm:

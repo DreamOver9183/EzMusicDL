@@ -124,6 +124,133 @@ def test_upgrade_happens_once_and_the_backup_is_never_replaced(data_dir):
     assert len(rows(data_dir)) == 2
 
 
+def test_existing_backup_is_not_replaced_by_another_upgrade(data_dir):
+    make_old(data_dir, old_row("a"))
+    (data_dir / hm.BACKUP_NAME).write_bytes(b"first")
+    assert open_history(data_dir).available
+    assert (data_dir / hm.BACKUP_NAME).read_bytes() == b"first"
+
+
+def test_unfinished_backup_does_not_count_as_one(data_dir, monkeypatch):
+    make_old(data_dir, old_row("a"))
+    real = sqlite3.connect
+
+    class Full(sqlite3.Connection):
+        def backup(self, target, **kwargs):
+            target.execute("CREATE TABLE half (x)")
+            target.commit()
+            raise sqlite3.OperationalError("database or disk is full")
+
+    with monkeypatch.context() as m:
+        m.setattr(hm.sqlite3, "connect", lambda path, **k: real(path, factory=Full, **k))
+        assert not open_history(data_dir).available
+    assert [p.name for p in data_dir.iterdir()] == ["download_history.db"]
+    assert open_history(data_dir).available
+    with closing(sqlite3.connect(data_dir / hm.BACKUP_NAME)) as copy:
+        assert len(copy.execute("SELECT * FROM downloads").fetchall()) == 1
+
+
+def hold(data_dir):
+    conn = sqlite3.connect(data_dir / "download_history.db", isolation_level=None, check_same_thread=False)
+    conn.execute("BEGIN EXCLUSIVE")
+    return conn
+
+
+def test_start_does_not_wait_for_a_writer_when_there_is_nothing_to_upgrade(data_dir):
+    open_history(data_dir).add_download(item())
+    writer = sqlite3.connect(data_dir / "download_history.db", isolation_level=None)
+    writer.execute("BEGIN IMMEDIATE")
+    try:
+        began = time.monotonic()
+        assert open_history(data_dir).available and time.monotonic() - began < 0.9
+    finally:
+        writer.close()
+
+
+def test_file_that_is_held_at_the_start_is_used_later(data_dir):
+    make_old(data_dir, old_row("a"))
+    holder = hold(data_dir)
+    try:
+        began = time.monotonic()
+        history = open_history(data_dir)
+        assert not history.available and time.monotonic() - began < 4
+    finally:
+        holder.close()
+    history.add_download(item(record_id="new"))
+    assert history.available and history.search()[1] == 2
+
+
+def test_damaged_file_is_not_tried_again(data_dir, monkeypatch):
+    (data_dir / "download_history.db").write_bytes(b"not a database" * 100)
+    history = open_history(data_dir)
+    monkeypatch.setattr(history, "init_database", lambda *a: pytest.fail("tried again"))
+    assert not history.available and history.search() is None
+
+
+def test_backup_does_not_wait_forever(data_dir, monkeypatch):
+    make_old(data_dir, old_row("a"))
+    history = open_history(data_dir)
+    real = time.monotonic
+    (data_dir / hm.BACKUP_NAME).unlink()
+    with closing(sqlite3.connect(data_dir / "download_history.db")) as conn:
+        monkeypatch.setattr(hm.time, "monotonic", lambda: real() + 100 * len(calls) if calls.append(1) is None else 0)
+        calls = []
+        with pytest.raises(sqlite3.OperationalError):
+            history._backup(conn, 1.0)
+    assert [p.name for p in data_dir.iterdir() if "backup" in p.name] == []
+
+
+def test_two_programs_upgrade_at_the_same_time(data_dir, monkeypatch):
+    make_old(data_dir, old_row("a"))
+    real = HistoryManager._backup
+    other = []
+
+    def backup(self, conn, timeout):
+        monkeypatch.setattr(HistoryManager, "_backup", real)
+        other.append(open_history(data_dir).available)  # is faster
+
+    monkeypatch.setattr(HistoryManager, "_backup", backup)
+    history = open_history(data_dir)
+    assert other == [True] and history.available and history.search()[1] == 1
+
+
+def test_values_that_are_there_are_kept_by_the_upgrade(data_dir):
+    history = open_history(data_dir)
+    history.add_download(item(record_id="a", audio_format="m4a"))
+    with closing(sqlite3.connect(data_dir / "download_history.db")) as conn:
+        conn.execute("UPDATE downloads SET video_id = NULL")
+        conn.execute(
+            "INSERT INTO downloads SELECT 'b', url, title, status, format_info, output_path, file_size, downloaded_bytes, "
+            "progress, error_message, created_at, completed_at, updated_at, 'zzzzzzzzzzz', saved_filepath, 'opus', uploader "
+            "FROM downloads"
+        )
+        conn.commit()
+    open_history(data_dir)
+    assert rows(data_dir, "SELECT id, video_id, audio_format FROM downloads ORDER BY id") == [
+        ("a", "aaaaaaaaaaa", "m4a"), ("b", "zzzzzzzzzzz", "opus"),
+    ]
+
+
+def test_title_with_half_a_surrogate_pair_is_recorded(data_dir):
+    history = open_history(data_dir)
+    history.add_download(item(title="a\ud83d b"))
+    assert history.search()[0][0].title == "a? b"
+
+
+def test_very_many_search_words(data_dir):
+    history = open_history(data_dir)
+    history.add_download(item(title="word"))
+    assert history.search("word " * 3000)[1] == 1
+
+
+def test_only_finished_downloads_are_listed(data_dir):
+    history = open_history(data_dir)
+    history.add_download(item(record_id="a"))
+    history.add_download(item(record_id="b", status=DownloadStatus.DOWNLOADING))
+    history.add_download(item(record_id="c", status=DownloadStatus.FAILED))
+    assert history.search()[1] == 2
+
+
 def test_old_program_version_can_go_on_using_the_database(data_dir):
     history = open_history(data_dir)
     history.add_download(item(record_id="new"))
@@ -387,6 +514,9 @@ class FakeManager:
             raise RuntimeError("x")
         return {i: self.duplicates[u] for i, u in enumerate(urls) if u in self.duplicates}
 
+    def find_new_duplicates(self, urls, audio_format, since):
+        return {}
+
     def add_entries(self, entries, audio_format=None, embed_thumbnail=None):
         self.added.append(("entries", [e["url"] for e in entries], audio_format, embed_thumbnail))
         return [e["url"] for e in entries]
@@ -494,6 +624,145 @@ def test_a_new_search_does_not_lose_songs_that_are_being_checked():
     jobs[0]()
     controller.poll()
     assert manager.added[0][1] == [A]
+
+
+@pytest.fixture
+def real_workbench(tmp_path, monkeypatch):
+    """The real queue, without any download."""
+    from ytdlp_gui.core.download_manager import DownloadManager
+    from ytdlp_gui.core.settings_manager import SettingsManager
+
+    manager = DownloadManager(SettingsManager())
+    monkeypatch.setattr(manager, "_process_queue", lambda: None)
+    monkeypatch.setattr(manager.info_fetcher, "submit", lambda *a, **k: None)
+    jobs = []
+    controller = WorkbenchController(manager, None, parsers=object(), run_in_thread=jobs.append, terminate_parse=lambda: None)
+    return controller, manager, jobs
+
+
+def queued(manager):
+    return [i.url for i in manager.get_snapshot()]
+
+
+def test_double_click_does_not_add_a_song_twice(real_workbench):
+    controller, manager, jobs = real_workbench
+    for _ in range(3):
+        controller.request_entries([entry("aaaaaaaaaaa")], "mp3_320")
+    assert controller.checking and controller.unanswered_count == 3
+    for job in jobs:
+        job()
+    controller.poll()
+    assert queued(manager) == [A] and not controller.checking
+    assert controller.pop_add_message() == ("已加入 1 首", False)
+    for _ in range(2):
+        assert controller.duplicate_prompt.duplicates == {0: IN_QUEUE} and controller.unanswered_count
+        controller.resolve_duplicates("skip")
+    assert queued(manager) == [A] and controller.unanswered_count == 0
+
+
+def test_song_added_while_a_prompt_is_open_is_skipped_too(real_workbench):
+    controller, manager, jobs = real_workbench
+    manager.add_entries([entry("aaaaaaaaaaa")], audio_format="mp3_320")
+    controller.request_entries([entry("aaaaaaaaaaa"), entry("bbbbbbbbbbb"), entry("ccccccccccc")], "mp3_320")
+    jobs.pop()()
+    controller.poll()
+    assert controller.duplicate_prompt.duplicates == {0: IN_QUEUE}
+    manager.add_entries([entry("bbbbbbbbbbb")], audio_format="mp3_320")
+    controller.resolve_duplicates("skip")
+    assert queued(manager) == [A, B, C]
+    assert controller.pop_add_message() == ("已加入 1 首，略過 2 首重複", False)
+
+
+@pytest.mark.parametrize("state", ["pending", "completed"])
+def test_all_is_asked_again_when_there_are_more_duplicates_by_now(real_workbench, state):
+    controller, manager, jobs = real_workbench
+    manager.add_entries([entry("aaaaaaaaaaa")], audio_format="mp3_320")
+    controller.request_entries([entry("aaaaaaaaaaa"), entry("bbbbbbbbbbb")], "mp3_320")
+    jobs.pop()()
+    controller.poll()
+    [new_id] = manager.add_entries([entry("bbbbbbbbbbb")], audio_format="mp3_320")
+    if state == "completed":
+        item = manager.get_download_item(new_id)
+        item.status, item.saved_filepath = DownloadStatus.COMPLETED, "C:\\music\\b.mp3"
+    controller.resolve_duplicates("all")
+    assert queued(manager) == [A, B] and "2 首" in controller.duplicate_prompt.text
+    controller.resolve_duplicates("all")
+    assert queued(manager) == [A, B, A, B] and controller.duplicate_prompt is None
+
+
+def test_old_downloads_and_other_formats_do_not_count_as_new_duplicates(real_workbench):
+    controller, manager, jobs = real_workbench
+    for video_id, fmt, status in (
+        ("aaaaaaaaaaa", "mp3_320", DownloadStatus.COMPLETED),  # its file is gone
+        ("bbbbbbbbbbb", "opus", DownloadStatus.PENDING),
+        ("ccccccccccc", "mp3_320", DownloadStatus.FAILED),
+    ):
+        [item_id] = manager.add_entries([entry(video_id)], audio_format=fmt)
+        item = manager.get_download_item(item_id)
+        item.status, item.saved_filepath, item.created_at = status, "C:\\music\\gone.mp3", 5.0
+    controller.request_entries([entry(v) for v in ("aaaaaaaaaaa", "bbbbbbbbbbb", "ccccccccccc")], "mp3_320")
+    jobs.pop()()
+    controller.poll()
+    assert controller.duplicate_prompt is None and len(queued(manager)) == 6
+
+
+def test_failed_recheck_does_not_keep_anybody_from_downloading(real_workbench, monkeypatch):
+    controller, manager, jobs = real_workbench
+    with monkeypatch.context() as m:
+        m.setattr(manager, "get_snapshot", lambda: 1 / 0)
+        assert manager.find_new_duplicates([A], "mp3_320", 0.0) == {}
+
+
+def test_messages_of_several_additions_are_all_shown():
+    controller, manager = workbench()
+    controller.request_entries([entry("aaaaaaaaaaa"), entry("bbbbbbbbbbb")])
+    controller.request_entries([entry("ccccccccccc")])
+    controller.poll()
+    assert controller.pop_add_message() == ("已加入 2 首；已加入 1 首", False)
+
+
+def searched(ids):
+    controller, manager = workbench()
+    controller._candidates = [entry(i) for i in ids]
+    controller._phase = "results"
+    return controller, manager
+
+
+def test_selected_songs_are_added_and_the_selection_is_cleared():
+    controller, manager = searched(["aaaaaaaaaaa", "bbbbbbbbbbb", "ccccccccccc"])
+    controller.toggle_selected(1)
+    controller.toggle_selected(2)
+    assert controller.request_selected("opus", False) == 2
+    controller.poll()
+    assert manager.added == [("entries", [B, C], "opus", False)] and controller.selected == set()
+
+
+def test_previewed_song_is_added_without_a_selection():
+    controller, manager = searched(["aaaaaaaaaaa", "bbbbbbbbbbb"])
+    controller.set_preview(1)
+    assert controller.request_selected("mp3_320", True) == 1
+    controller.poll()
+    assert manager.added == [("entries", [B], "mp3_320", True)]
+
+
+def test_check_that_ends_after_closing_adds_nothing():
+    jobs = []
+    controller, manager = workbench(run=jobs.append)
+    controller.request_entries([entry("aaaaaaaaaaa")])
+    controller.shutdown()
+    jobs[0]()
+    assert not controller.poll() and manager.added == []
+
+
+def test_prompt_cannot_be_answered_after_closing():
+    controller, manager = workbench({A: DOWNLOADED})
+    controller.request_entries([entry("aaaaaaaaaaa")])
+    controller.poll()
+    prompt = controller.duplicate_prompt
+    controller.shutdown()
+    controller._prompts = [prompt]
+    controller.resolve_duplicates("all")
+    assert manager.added == []
 
 
 def test_nothing_is_added_after_closing():

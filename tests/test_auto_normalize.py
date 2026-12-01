@@ -207,6 +207,26 @@ def test_not_offered_means_off_even_when_the_setting_is_on(manager, core, settin
     assert item.status == DownloadStatus.COMPLETED and core.analyzed == []
 
 
+def test_it_is_not_offered():
+    """Switching it on is the decision of the user (see the M24 specification)."""
+    source = Path(auto_normalize.__file__).read_text(encoding="utf-8")
+    assert "\nAVAILABLE = False\n" in source and source.count("AVAILABLE =") == 1
+
+
+def test_nothing_is_adjusted_when_the_mark_cannot_be_saved(manager, core, settings, monkeypatch):
+    real = manager._write_json_with_timeout
+
+    def write(path, data, *rest):
+        if any(d.get("normalizing") for d in data):
+            return type(real(path, data, *rest))("error", OSError("disk full"))
+        return real(path, data, *rest)
+
+    monkeypatch.setattr(manager, "_write_json_with_timeout", write)
+    item = finished(manager, add(manager))
+    assert item.status == DownloadStatus.COMPLETED and core.analyzed == []
+    assert item.status_note == auto_normalize.NOTE_PREFIX
+
+
 def test_off_by_default():
     assert SettingsManager().get("auto_normalize", False) is False
 

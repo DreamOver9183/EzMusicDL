@@ -239,6 +239,18 @@ def test_settings_write_that_is_too_late_is_dropped(tmp_path, monkeypatch):
     assert [p.name for p in tmp_path.iterdir() if p.suffix == ".tmp"] == []
 
 
+def test_settings_write_is_dropped_between_two_attempts_to_replace_the_file(tmp_path):
+    folder = tmp_path / "own"
+    folder.mkdir()
+    target = folder / "settings.json"
+    target.write_text("{}", encoding="utf-8")
+    with open(target, "rb"):
+        assert sm._write_json_with_timeout(target, {"v": "old"}, timeout=0.2) is False
+    time.sleep(0.3)
+    assert target.read_text(encoding="utf-8") == "{}", "an abandoned write came through"
+    assert [p.name for p in folder.iterdir()] == ["settings.json"]
+
+
 def test_slow_disk_does_not_block_changing_a_setting(monkeypatch):
     s = SettingsManager()
     go_on = threading.Event()
