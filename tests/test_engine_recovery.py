@@ -19,6 +19,7 @@ from ytdlp_gui.utils import paths
 
 URL = "https://www.youtube.com/watch?v=abcdefghijk"
 BIG = b"x" * 1_000_000
+_REAL_STAGE = ytdlp_folder.stage
 
 
 def wait_for(condition, seconds=10.0):
@@ -290,9 +291,30 @@ def test_maintenance_that_ends_the_job_shows_no_cancelled_message(engines, make)
     assert started.wait(5)
     process_tracker.tracker.begin_maintenance()
     service._cancel.set()
-    assert wait_for(lambda: not service._running)
+    time.sleep(0.3)
     assert service.snapshot().error == ""
+    # No repair followed: the service starts over by itself
+    engines.stage = None
+    engines.put()
     process_tracker.tracker.end_maintenance()
+    assert wait_for(lambda: not service._running)
+    assert service.snapshot().phase == READY and service.snapshot().error == ""
+
+
+def test_repair_that_follows_maintenance_is_not_delayed_by_the_waiting_job(engines, make, tmp_path):
+    engines.put()
+    started, _ = gate_stage(engines)
+    service = make()
+    service.start()
+    assert started.wait(5)
+    process_tracker.tracker.begin_maintenance()
+    service._cancel.set()
+    time.sleep(0.2)
+    began = time.monotonic()
+    assert service.repair(downloads_dir=tmp_path).ok
+    assert time.monotonic() - began < 5
+    process_tracker.tracker.end_maintenance()
+    assert wait_for(lambda: not service._running)
 
 
 def test_error_while_everything_works_is_not_left_busy(engines, make, monkeypatch):
@@ -493,21 +515,259 @@ def test_engine_files_are_never_replaced_while_an_engine_runs(engines, monkeypat
         with pytest.raises(PermissionError):
             binary_manager._install_file(staged, target)
         assert target.read_bytes() == b"old"
-        done = []
         threading.Timer(0.4, lambda: let_go(busy)).start()
-        assert binary_manager._wait_idle(lambda: done.append(1), None) and done == [1]
+        began = time.monotonic()
+        binary_manager._install_when_unused({staged: target}, ("download",), None)
+        assert target.read_bytes() == b"new" and time.monotonic() - began > 0.2
     finally:
         let_go(busy)
+    staged.write_bytes(b"newer")
     busy = hold_busy()
     try:
         cancel = threading.Event()
         cancel.set()
         with pytest.raises(EngineCancelled):
-            binary_manager._wait_idle(lambda: pytest.fail("replaced"), cancel)
+            binary_manager._install_when_unused({staged: target}, ("download",), cancel)
         monkeypatch.setattr(binary_manager, "_IDLE_WAIT_S", 0.1)
-        assert not binary_manager._wait_idle(lambda: pytest.fail("replaced"), None)
+        with pytest.raises(binary_manager.EngineInUse):
+            binary_manager._install_when_unused({staged: target}, ("download",), None)
+        assert target.read_bytes() == b"new"
     finally:
         let_go(busy)
+    process_tracker.tracker.shutdown()
+    with pytest.raises(EngineCancelled):
+        binary_manager._install_when_unused({staged: target}, ("download",), None)
+    assert target.read_bytes() == b"new"
+
+
+def test_first_installation_does_not_wait_for_searches(engines):
+    """FFmpeg that does not exist is used by nobody; a whole batch may be looked up meanwhile."""
+    staged = {engines.bin / f"{n}.tmp": engines.bin / n for n in ("ffmpeg.exe", "ffprobe.exe")}
+    for path in staged:
+        path.write_bytes(b"new")
+    stop = threading.Event()
+
+    def look_up():
+        while not stop.is_set():
+            proc = process_tracker.tracker.spawn([sys.executable, "-c", "import time; time.sleep(0.2)"], group="info")
+            proc.wait()
+            process_tracker.tracker.release(proc)
+
+    threads = [threading.Thread(target=look_up) for _ in range(3)]
+    for t in threads:
+        t.start()
+    try:
+        time.sleep(0.2)
+        began = time.monotonic()
+        binary_manager._install_when_unused(staged, binary_manager._FFMPEG_USERS, None)
+        assert time.monotonic() - began < 1.5
+        # Existing FFmpeg is not used by searches either
+        for path in staged:
+            path.write_bytes(b"newer")
+        binary_manager._install_when_unused(staged, binary_manager._FFMPEG_USERS, None)
+        assert (engines.bin / "ffmpeg.exe").read_bytes() == b"newer"
+    finally:
+        stop.set()
+        for t in threads:
+            t.join(5)
+
+
+def test_pair_is_replaced_completely_or_not_at_all(engines, monkeypatch):
+    for n in ("ffmpeg.exe", "ffprobe.exe"):
+        (engines.bin / n).write_bytes(b"old " + n.encode())
+    staged = {engines.bin / f"{n}.tmp": engines.bin / n for n in ("ffmpeg.exe", "ffprobe.exe")}
+    for path in staged:
+        path.write_bytes(b"new")
+    monkeypatch.setattr(binary_manager, "_IDLE_WAIT_S", 0.3)
+    with open(engines.bin / "ffprobe.exe", "rb"):
+        with pytest.raises(binary_manager.EngineInUse):
+            binary_manager._install_when_unused(staged, ("download",), None)
+    assert {p.name: p.read_bytes() for p in engines.bin.iterdir()} == {
+        "ffmpeg.exe": b"old ffmpeg.exe", "ffprobe.exe": b"old ffprobe.exe", "ffmpeg.exe.tmp": b"new", "ffprobe.exe.tmp": b"new",
+    }
+    binary_manager._install_when_unused(staged, ("download",), None)
+    assert {p.name: p.read_bytes() for p in engines.bin.iterdir()} == {"ffmpeg.exe": b"new", "ffprobe.exe": b"new"}
+
+
+@pytest.mark.parametrize("failing", [1, 2, 3, 4])
+def test_swap_restores_everything_wherever_it_fails(engines, monkeypatch, failing):
+    for n in ("ffmpeg.exe", "ffprobe.exe"):
+        (engines.bin / n).write_bytes(b"old")
+        (engines.bin / f"{n}.tmp").write_bytes(b"new")
+    real, count = os.replace, [0]
+
+    def replace(a, b):
+        count[0] += 1
+        if count[0] == failing:
+            raise PermissionError("held")
+        real(a, b)
+
+    monkeypatch.setattr(binary_manager.os, "replace", replace)
+    with pytest.raises(PermissionError):
+        binary_manager._swap_files({engines.bin / f"{n}.tmp": engines.bin / n for n in ("ffmpeg.exe", "ffprobe.exe")})
+    assert {p.name: p.read_bytes() for p in engines.bin.iterdir()} == {
+        "ffmpeg.exe": b"old", "ffprobe.exe": b"old", "ffmpeg.exe.tmp": b"new", "ffprobe.exe.tmp": b"new",
+    }
+
+
+def test_pair_moved_aside_is_restored_after_a_crash(engines):
+    (engines.bin / "ffmpeg.exe.old").write_bytes(b"old")
+    (engines.bin / "ffprobe.exe.old").write_bytes(b"older")
+    (engines.bin / "ffprobe.exe").write_bytes(b"new")
+    binary_manager.remove_partial_downloads()
+    assert {p.name: p.read_bytes() for p in engines.bin.iterdir()} == {"ffmpeg.exe": b"old", "ffprobe.exe": b"new"}
+
+
+def test_engine_in_use_is_not_downloaded_again(engines, monkeypatch, tmp_path):
+    import hashlib
+    import io
+    import zipfile
+
+    data = io.BytesIO()
+    with zipfile.ZipFile(data, "w") as z:
+        for n in ("ffmpeg.exe", "ffprobe.exe"):
+            z.writestr(f"b/{n}", BIG)
+    digest = hashlib.sha256(data.getvalue()).hexdigest()
+    asked = []
+    monkeypatch.setattr(binary_manager, "_fetch_text", lambda *a, **k: digest)
+    monkeypatch.setattr(
+        binary_manager, "_download_file", lambda u, dest, **k: (asked.append(u), dest.write_bytes(data.getvalue()), digest)[2]
+    )
+    monkeypatch.setattr(binary_manager, "_IDLE_WAIT_S", 0.1)
+    engines.put("ffmpeg.exe", "ffprobe.exe")
+    busy = hold_busy()
+    try:
+        assert not binary_manager._download_and_extract_ffmpeg(engines.bin, lambda m, p: None)
+    finally:
+        let_go(busy)
+    assert len(asked) == 1
+    assert (engines.bin / "ffmpeg.exe").read_bytes().startswith(b"1.0")
+
+
+def test_other_failures_are_not_repeated_at_the_same_source(engines, monkeypatch):
+    asked = []
+    monkeypatch.setattr(binary_manager, "_fetch_text", lambda *a, **k: "0" * 64)
+
+    def download(url, dest, **k):
+        asked.append(url)
+        raise OSError("offline")
+
+    monkeypatch.setattr(binary_manager, "_download_file", download)
+    assert not binary_manager._download_and_extract_ffmpeg(engines.bin, lambda m, p: None)
+    assert asked == [binary_manager.FFMPEG_ZIP_BACKUP_URL, binary_manager.FFMPEG_ZIP_URL]
+
+
+def test_single_file_installed_for_a_broken_folder_build_is_used(engines, make, monkeypatch, tmp_path):
+    """The folder cannot be downloaded, the single file can: both the background job and the repair use it."""
+    for how in ("start", "repair"):
+        for p in list(engines.bin.iterdir()):
+            if p.is_dir():
+                for f in p.iterdir():
+                    f.unlink()
+                p.rmdir()
+            else:
+                p.unlink()
+        engines.put("ffmpeg.exe", "ffprobe.exe", "deno.exe")
+        folder = engines.folder()
+        engines.fails = {str(folder / "yt-dlp.exe")}
+
+        def download(base_url, target, cancel=None, progress=None):
+            target.write_bytes(b"3.0|" + BIG)
+            return "3.0"
+
+        monkeypatch.setattr(binary_manager, "_download_ytdlp_to", download)
+        service = make()
+        if how == "start":
+            snap = run(service)
+        else:
+            assert service.repair(downloads_dir=tmp_path).ok
+            snap = service.snapshot()
+        assert snap.phase == READY and snap.report.ytdlp_version == "3.0" and not folder.exists(), how
+
+
+def test_folder_build_is_not_taken_out_of_use_by_an_interrupted_check(engines):
+    engines.put()
+    folder = engines.folder()
+    cancel = threading.Event()
+
+    def cancel_after(path, c):
+        if path.parent == engines.bin:
+            cancel.set()
+
+    engines.on_run = cancel_after
+    assert not ytdlp_folder.discard_current(None if False else cancel) and folder.exists()
+
+
+def test_old_place_is_not_cleared_while_it_holds_the_only_version(engines, monkeypatch):
+    folder = engines.folder("1.0")
+    os.rename(folder, engines.bin / "yt-dlp-old")
+    engines.folder("2.0", "yt-dlp-new")
+    monkeypatch.setattr(ytdlp_folder.os, "rename", lambda *a: (_ for _ in ()).throw(PermissionError("held")))
+    assert not ytdlp_folder.apply_pending()
+    assert (engines.bin / "yt-dlp-old" / "yt-dlp.exe").read_bytes().startswith(b"1.0")
+
+
+def test_after_a_failed_repair_everything_is_checked(engines, make, monkeypatch):
+    engines.put()
+    service = make()
+    run(service)
+    engines.runs.clear()
+    with monkeypatch.context() as m:
+        m.setattr(binary_manager, "run_environment_bootstrap", lambda **k: 1 / 0)
+        with pytest.raises(ZeroDivisionError):
+            service.repair()
+    assert wait_for(lambda: not service._running and len(engines.runs) >= 4)
+
+
+def test_cancel_by_the_user_is_reported_also_after_a_repaired_engine(engines, make):
+    engines.put()
+    service = make()
+    run(service)
+    service.report_broken("x")
+    assert wait_for(lambda: not service._running)
+    (engines.bin / "ffmpeg.exe").unlink()
+    started = threading.Event()
+
+    def download(bin_dir, report, cancel=None):
+        started.set()
+        while not cancel.wait(0.01):
+            pass
+        raise EngineCancelled()
+
+    binary_manager_download = binary_manager._download_and_extract_ffmpeg
+    binary_manager._download_and_extract_ffmpeg = download
+    try:
+        service.retry()
+        assert started.wait(5)
+        service.cancel_download()
+        assert wait_for(lambda: not service._running)
+    finally:
+        binary_manager._download_and_extract_ffmpeg = binary_manager_download
+    assert service.snapshot().error == engine_service.ERR_CANCELLED
+
+
+@pytest.mark.parametrize("kind", ["folder", "file"])
+def test_cancelled_after_the_validation_replaces_nothing(engines, monkeypatch, kind):
+    import hashlib
+    import io
+    import zipfile
+
+    cancel = threading.Event()
+    data = io.BytesIO()
+    with zipfile.ZipFile(data, "w") as z:
+        z.writestr("yt-dlp.exe", b"2.0|" + b"e" * 20_000)
+    content = data.getvalue() if kind == "folder" else b"2.0|" + BIG
+    name = ytdlp_folder.ASSET if kind == "folder" else "yt-dlp.exe"
+    digest = hashlib.sha256(content).hexdigest()
+    monkeypatch.setattr(binary_manager, "_fetch_text", lambda *a, **k: f"{digest}  {name}")
+    monkeypatch.setattr(binary_manager, "_download_file", lambda u, dest, **k: (dest.write_bytes(content), digest)[1])
+    monkeypatch.setattr(binary_manager, "_validate_ytdlp", lambda p, c=None: (cancel.set(), "2.0")[1])
+    real_stage = _REAL_STAGE
+    target = engines.bin / "yt-dlp.exe"
+    target.write_bytes(b"old")
+    with pytest.raises(EngineCancelled):
+        real_stage("base", cancel) if kind == "folder" else binary_manager._download_ytdlp_to("base", target, cancel)
+    assert target.read_bytes() == b"old" and not ytdlp_folder.has_pending()
 
 
 def test_path_of_the_engine_is_never_asked_between_two_renames(engines, monkeypatch):
@@ -688,6 +948,17 @@ def test_settings_are_saved_one_after_the_other_with_the_newest_state(monkeypatc
     def change(n):
         s.set("n", n)
         s._save_settings_now()
+
+    # The state is taken when it is this save's turn, not when it was asked for
+    s._save_lock.acquire()
+    s.set("n", "early")
+    waiting = threading.Thread(target=s._save_settings_now)
+    waiting.start()
+    time.sleep(0.1)
+    s.set("n", "late")
+    s._save_lock.release()
+    waiting.join()
+    assert states == ["late"]
 
     threads = [threading.Thread(target=change, args=(n,)) for n in range(6)]
     for t in threads:

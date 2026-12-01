@@ -247,6 +247,21 @@ class EngineService:
                     self._running = False
                     return
 
+    def _wait_for_repair(self) -> None:
+        """
+        Maintenance ended this job, so a repair is about to begin - unless that fails on the way. Then
+        this service starts over instead of staying in the middle of something.
+        """
+        while process_tracker.tracker.in_maintenance and not self._stop.is_set():
+            with self._lock:
+                if self._external:
+                    return
+            time.sleep(0.05)
+        with self._lock:
+            if not self._external:
+                self._force_full = True
+                self._rerun = True
+
     def _settle(self, error: str) -> None:
         """After a job that did not finish: what works goes on working, otherwise say why it does not."""
         snap = self.snapshot()
@@ -272,7 +287,10 @@ class EngineService:
                 with self._lock:
                     # Another check or a repair follows and reports; the user did not cancel anything
                     quiet = self._stop.is_set() or self._external or self._superseded
-                if quiet or process_tracker.tracker.in_maintenance:
+                if quiet:
+                    return
+                if process_tracker.tracker.in_maintenance:
+                    self._wait_for_repair()
                     return
                 self._settle(ERR_CANCELLED)
             logger.info("[ENGINE] 檢查結束: phase=%s elapsed=%.2fs", self.snapshot().phase, time.perf_counter() - started)
@@ -286,13 +304,7 @@ class EngineService:
 
         versions = None if force_full else self._trusted_versions(state)
         if versions is None:
-            versions = binary_manager.check_versions(cancel)
-            binary_manager._check_cancelled(cancel)
-            if versions.get("yt-dlp.exe") is None and ytdlp_folder.is_installed():
-                # A damaged folder build must not hide a single file that works
-                if ytdlp_folder.discard_current(cancel):
-                    versions = binary_manager.check_versions(cancel)
-                    binary_manager._check_cancelled(cancel)
+            versions = self._check(cancel)
         report = self._report_from(versions)
         self._remember(report)
         self._publish(report, busy=True)
@@ -307,6 +319,17 @@ class EngineService:
             self._look_for_update(report, state, cancel)
         self._update(busy=False)
 
+    @staticmethod
+    def _check(cancel: threading.Event) -> Dict[str, Optional[str]]:
+        """Run every engine. A damaged folder build must not hide a single file that works."""
+        versions = binary_manager.check_versions(cancel)
+        binary_manager._check_cancelled(cancel)
+        if versions.get("yt-dlp.exe") is None and ytdlp_folder.is_installed():
+            if ytdlp_folder.discard_current(cancel):
+                versions = binary_manager.check_versions(cancel)
+                binary_manager._check_cancelled(cancel)
+        return versions
+
     def _install_missing(self, report: BootstrapReport, cancel: threading.Event) -> BootstrapReport:
         bin_dir = binary_manager.get_bin_dir()
 
@@ -316,8 +339,7 @@ class EngineService:
             self._update(phase=self._phase_while_installing(), message=message, progress=share, error="", busy=True)
 
         def refresh() -> BootstrapReport:
-            versions = binary_manager.check_versions(cancel)
-            binary_manager._check_cancelled(cancel)
+            versions = self._check(cancel)
             updated = self._report_from(versions)
             self._remember(updated)
             self._publish(updated, busy=True)

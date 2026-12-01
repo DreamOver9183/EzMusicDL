@@ -8,7 +8,7 @@ import os
 import platform
 import subprocess
 import threading
-from typing import Any, Callable, Dict, List, Optional, Set
+from typing import Any, Callable, Dict, Iterable, List, Optional, Set
 
 logger = logging.getLogger(__name__)
 
@@ -116,13 +116,14 @@ class ProcessTracker:
         with self._lock:
             return action()
 
-    def run_when_idle(self, action: Callable[[], object]) -> bool:
+    def run_when_idle(self, action: Callable[[], object], groups: Optional[Iterable[str]] = None) -> bool:
         """
-        Run a short action while no tracked process exists and none can start. Returns False without
-        running it when something is active or the program is closing.
+        Run a short action while no tracked process (of these groups; default: of any) exists and none
+        can start. Returns False without running it when something is active or the program is closing.
         """
         with self._lock:
-            if self._shutting_down or self._active:
+            busy = self._active if groups is None else [i for i in self._active.values() if i["group"] in groups]
+            if self._shutting_down or busy:
                 return False
             action()
             return True

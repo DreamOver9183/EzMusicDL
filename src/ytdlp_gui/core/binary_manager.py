@@ -19,7 +19,7 @@ import urllib.request
 import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, Dict, List, Optional
+from typing import Callable, Dict, Iterable, List, Optional
 
 from packaging.version import InvalidVersion, Version
 
@@ -58,6 +58,11 @@ _PARTIAL_FILES = (
     "deno.zip",
     "deno.exe.tmp",
 )
+# Moved aside while a new pair is put in place. Restored when that was interrupted.
+_ASIDE = {"ffmpeg.exe.old": "ffmpeg.exe", "ffprobe.exe.old": "ffprobe.exe"}
+# Who runs these programs. FFmpeg is started by downloads and by the volume page, Deno by every yt-dlp.
+_FFMPEG_USERS = ("download", "loudness", "engine")
+_DENO_USERS = ("download", "parse", "info", "engine")
 
 _HASH_RE = re.compile(r"(?<![0-9A-Fa-f])[0-9A-Fa-f]{64}(?![0-9A-Fa-f])")
 
@@ -226,16 +231,65 @@ def _verify_checksum(actual: str, expected: str, file_name: str) -> None:
 _IDLE_WAIT_S = 600.0
 
 
-def _wait_idle(action: Callable[[], object], cancel: Optional[threading.Event]) -> bool:
-    """Run the action as soon as no engine is running. False when that takes too long."""
+class EngineInUse(RuntimeError):
+    """A verified engine could not be put in place now. Downloading it again would not help."""
+
+
+def _install_when_unused(
+    files: Dict[Path, Path], users: Iterable[str], cancel: Optional[threading.Event]
+) -> None:
+    """
+    Put verified files (staged -> target) in place, all or none. A target that does not exist is used by
+    nobody, so nothing is waited for: the first installation must not wait for searches in progress.
+    Otherwise it waits until none of the users runs. Raises EngineInUse or EngineCancelled.
+    """
+    tracker = process_tracker.tracker
+
+    def put() -> None:
+        _swap_files(files)
+
     end = time.monotonic() + _IDLE_WAIT_S
     while True:
         _check_cancelled(cancel)
-        if process_tracker.tracker.run_when_idle(action):
-            return True
-        if process_tracker.tracker.shutting_down or time.monotonic() > end:
-            return False
+        if tracker.shutting_down:
+            raise EngineCancelled()
+        try:
+            unused = not any(target.exists() for target in files.values())
+            if tracker.run_when_idle(put, groups=() if unused else users):
+                return
+        except OSError as e:
+            # Held by a program that is not ours; the old files are back
+            logger.info("引擎檔案暫時無法替換: %s", type(e).__name__)
+        if time.monotonic() > end:
+            raise EngineInUse("引擎使用中，暫時無法替換")
         time.sleep(0.2)
+
+
+def _swap_files(files: Dict[Path, Path]) -> None:
+    """Replace several files, or restore all of them and raise."""
+    aside: Dict[Path, Path] = {}
+    placed: List[Path] = []
+    try:
+        for target in files.values():
+            if target.exists():
+                old = target.with_name(target.name + ".old")
+                os.replace(target, old)
+                aside[target] = old
+        for staged, target in files.items():
+            os.replace(staged, target)
+            placed.append(target)
+    except OSError:
+        for staged, target in files.items():
+            if target in placed:
+                os.replace(target, staged)
+        for target, old in aside.items():
+            os.replace(old, target)
+        raise
+    for old in aside.values():
+        try:
+            old.unlink()
+        except OSError:
+            pass  # removed at the next start
 
 
 def _install_file(staged: Path, target: Path) -> None:
@@ -255,6 +309,15 @@ def sha256_file(path: Path) -> str:
 def remove_partial_downloads() -> None:
     """Delete leftovers of interrupted engine downloads. Finished engines are never touched."""
     bin_dir = get_bin_dir()
+    for name, original in _ASIDE.items():
+        try:
+            if (bin_dir / name).exists():
+                if (bin_dir / original).exists():
+                    (bin_dir / name).unlink()
+                else:
+                    os.replace(bin_dir / name, bin_dir / original)
+        except OSError as e:
+            logger.info("無法復原引擎檔案 %s: %s", original, type(e).__name__)
     for name in _PARTIAL_FILES:
         try:
             (bin_dir / name).unlink(missing_ok=True)
@@ -516,19 +579,17 @@ def _download_and_extract_ffmpeg(
                     if not _check_executable(staged, "-version", cancel):
                         raise RuntimeError("FFmpeg 無法在此電腦執行")
             _check_cancelled(cancel)
-
-            def install_both() -> None:
-                for exe in ("ffmpeg.exe", "ffprobe.exe"):
-                    os.replace(bin_dir / f"{exe}.tmp", bin_dir / exe)
-
-            # Both or none, and only while nobody uses them; what was downloaded is not wrong
-            if not _wait_idle(install_both, cancel):
-                raise RuntimeError("引擎使用中，無法替換 FFmpeg")
+            both = {bin_dir / f"{exe}.tmp": bin_dir / exe for exe in ("ffmpeg.exe", "ffprobe.exe")}
+            _install_when_unused(both, _FFMPEG_USERS, cancel)
 
             report_fn("FFmpeg 下載完成", 72)
             return True
         except EngineCancelled:
             raise
+        except EngineInUse as e:
+            # What was downloaded is fine; another source would meet the same obstacle
+            logger.warning("FFmpeg 已下載，但無法替換: %s", e)
+            return False
         except Exception as e:
             _check_cancelled(cancel)
             previous = e
@@ -570,9 +631,7 @@ def _download_and_extract_deno(
         if not _check_executable(staged, "--version", cancel):
             raise RuntimeError("Deno 無法在此電腦執行")
         _check_cancelled(cancel)
-        target = bin_dir / "deno.exe"
-        if not _wait_idle(lambda: os.replace(staged, target), cancel):
-            raise RuntimeError("引擎使用中，無法替換 Deno")
+        _install_when_unused({staged: bin_dir / "deno.exe"}, _DENO_USERS, cancel)
         report_fn("Deno 輔助元件準備完成", 78)
         return True
     except EngineCancelled:

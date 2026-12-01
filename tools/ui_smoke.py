@@ -2798,14 +2798,17 @@ def check_start_and_exit(fake_root: Any) -> Tuple[int, List[Tuple[str, str, str,
     code = START_AND_EXIT.replace("@SRC@", str((Path(__file__).resolve().parents[1] / "src")).replace("\\", "/"))
     folder = fake_root / "start_exit"
     folder.mkdir()
-    result = sp.run(
-        [sys.executable, "-X", "utf8", "-c", code, str(folder)], stdout=sp.PIPE, stderr=sp.STDOUT, timeout=120
-    )
-    lines = [l for l in result.stdout.decode("utf-8", "replace").splitlines() if l.startswith("CHECK ")]
-    failures = [("啟動與結束", "engine", l.split(" ", 2)[2], "") for l in lines if l.startswith("CHECK FAIL")]
-    if len(lines) != 13 or result.returncode != 0:
-        failures.append(("啟動與結束", "engine", "process", f"rc={result.returncode} {len(lines)} 項\n" + result.stdout.decode("utf-8", "replace")[-1500:]))
-    return 13, failures
+    failures: List[Tuple[str, str, str, str]] = []
+    for how in ("close", "update"):
+        result = sp.run(
+            [sys.executable, "-X", "utf8", "-c", code, str(folder / how), how], stdout=sp.PIPE, stderr=sp.STDOUT, timeout=120
+        )
+        text = result.stdout.decode("utf-8", "replace")
+        lines = [l for l in text.splitlines() if l.startswith("CHECK ")]
+        failures += [("啟動與結束", how, l.split(" ", 2)[2], "") for l in lines if l.startswith("CHECK FAIL")]
+        if len(lines) != 13 or result.returncode != 0:
+            failures.append(("啟動與結束", how, "process", f"rc={result.returncode} {len(lines)} 項\n" + text[-1500:]))
+    return 26, failures
 
 
 START_AND_EXIT = r"""
@@ -2813,6 +2816,7 @@ import gc, os, sys, threading, time
 from pathlib import Path
 sys.path.insert(0, "@SRC@")
 root = Path(sys.argv[1])
+root.mkdir()
 from ytdlp_gui.utils import paths
 paths.set_isolated_root(root)
 os.chdir(root)
@@ -2866,7 +2870,13 @@ app.settings_manager._writer.close()
 app.settings_manager._save_lock.release()
 time.sleep(0.5)
 app.settings_manager.settings_file.write_text("{}", encoding="utf-8")
-app.on_closing()
+if sys.argv[2] == "update":
+    try:
+        app._exit_for_update()
+    except SystemExit:
+        pass
+else:
+    app.on_closing()
 check(app.engine._stop.is_set() and binary_manager.on_engine_failure is None, "engine service is stopped")
 check(app.settings_manager._writer._closed and app.download_manager._writer._closed, "writers are closed")
 check('"last change"' in app.settings_manager.settings_file.read_text(encoding="utf-8"), "last setting is on disk")

@@ -183,6 +183,9 @@ def apply_pending(cancel: Optional[threading.Event] = None) -> bool:
     recover()
     if not has_pending() or _is_link(new):
         return False
+    if not is_installed() and os.path.lexists(bin_dir / OLD):
+        # It could not be put back yet, and the old place holds the only verified version
+        return False
     try:
         binary_manager._validate_ytdlp(new / "yt-dlp.exe", cancel)
     except Exception as e:
