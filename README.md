@@ -56,7 +56,7 @@ pip install pytest
 python -m pytest tests -q
 ```
 
-預設執行 872 個離線測試（含在暫存目錄實際執行更新用 PowerShell 腳本的情境，約需兩到三分鐘）。需要外部工具或外網的測試標記為 `network`，以 `python -m pytest tests -q -m network` 另外執行。其中實際下載音訊的測試另需設定環境變數 `EZDL_ALLOW_DOWNLOAD=1`。介面版面可用 `python tools/ui_smoke.py` 檢查（需要 Windows 桌面）。
+預設執行約 1,580 個離線測試（含在暫存目錄實際執行更新用 PowerShell 腳本的情境，約需四分鐘）。需要外部工具或外網的測試標記為 `network`，以 `python -m pytest tests -q -m network` 另外執行。其中實際下載音訊的測試另需設定環境變數 `EZDL_ALLOW_DOWNLOAD=1`。介面版面可用 `python tools/ui_smoke.py` 檢查（需要 Windows 桌面）。
 
 ## 使用方式
 
