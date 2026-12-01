@@ -96,18 +96,24 @@ class HistoryManager:
     def init_database(self, timeout: float = 5.0) -> None:
         try:
             self.db_path.parent.mkdir(parents=True, exist_ok=True)
-            with self._lock, self._connect(timeout) as conn:
-                self._locked_at_start = False
-                if self._needs_upgrade(conn):
-                    self._upgrade(conn, timeout)
-                self.available = True
+            # _locked_at_start stays as it is until the result is known: others wait for _lock meanwhile
+            with self._lock:
+                if self.available:
+                    return
+                with self._connect(timeout) as conn:
+                    if self._needs_upgrade(conn):
+                        self._upgrade(conn, timeout)
+                    self.available = True
         except sqlite3.OperationalError as e:
-            self.available = False
             self._locked_at_start = any(word in str(e).lower() for word in ("locked", "busy"))
             self.logger.error("下載紀錄暫時無法使用，下載不受影響: %s", e)
+        except PermissionError as e:
+            # The backup is held by somebody, e.g. a virus scanner
+            self._locked_at_start = True
+            self.logger.error("下載紀錄暫時無法使用，下載不受影響: %s", type(e).__name__)
         except Exception as e:
             # Nothing was changed: the upgrade is one transaction
-            self.available = False
+            self._locked_at_start = False
             self.logger.error("下載紀錄無法使用，下載不受影響: %s: %s", type(e).__name__, e)
 
     def _needs_upgrade(self, conn: sqlite3.Connection) -> bool:
@@ -171,14 +177,24 @@ class HistoryManager:
             if time.monotonic() > end:
                 raise sqlite3.OperationalError("database is locked (backup)")
 
+        for leftover in target.parent.glob(f"{target.name}.*.tmp"):
+            try:
+                leftover.unlink()  # of a program that was ended; one that is in use cannot be deleted
+            except OSError:
+                pass
         unfinished = target.with_name(f"{target.name}.{uuid.uuid4().hex}.tmp")
         try:
             with closing(sqlite3.connect(unfinished)) as copy:
                 conn.backup(copy, pages=256, progress=give_up, sleep=0.05)
-            if not target.exists():
+            try:
                 os.rename(unfinished, target)
+            except FileExistsError:
+                pass  # another instance was faster
         finally:
-            unfinished.unlink(missing_ok=True)
+            try:
+                unfinished.unlink(missing_ok=True)
+            except OSError:
+                pass
 
     def _run(self, what: str, default: Any, action) -> Any:
         if not self.available and self._locked_at_start:

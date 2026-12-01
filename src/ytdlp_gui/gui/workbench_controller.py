@@ -324,8 +324,6 @@ class WorkbenchController:
             logger.error("加入佇列失敗: %s", type(exc).__name__)
             self._add_messages.append(("加入失敗，請稍後再試", True))
             return
-        if not added and not skipped:
-            return
         text = f"已加入 {len(added)} 首"
         if skipped:
             text += f"，略過 {skipped} 首重複"

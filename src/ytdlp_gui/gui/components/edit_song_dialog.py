@@ -130,5 +130,7 @@ class EditSongDialog(ctk.CTkToplevel):
         # Only what the user typed is a change, not the spaces that were tidied up
         if self.title_entry.get() == self._shown[0]:
             title = self._shown[0]
+        elif self.title_entry.get() == self.original_title:
+            title = self.original_title
         self._on_save("" if title == self.original_title else title, artist)
         self.destroy()

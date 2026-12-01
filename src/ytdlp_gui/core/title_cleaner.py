@@ -18,10 +18,10 @@ class Suggestion(NamedTuple):
 # A bracket or a trailing part is dropped only when it consists of nothing but these
 _NOISE_WORDS = tuple(
     "official music video videoclip clip audio lyric lyrics visualizer visualiser mv m/v pv hd hq uhd fhd 4k 8k 1080p "
-    "720p 60fps full version ver with in high quality color coded colorcoded performance teaser "
+    "720p 60fps full version ver with in high quality colorcoded performance teaser "
     "官方 完整 高清 高畫質 高音質 無損 歌詞 歌词 動態歌詞 动态歌词 中文字幕 字幕 音樂錄影帶 音乐录影带 影片 視頻 视频 "
     "正式版 首播 原版 版".split()
-)
+) + ("color coded",)
 _NOISE_SEPARATORS = frozenset("-–—_/|｜·・,，:：!！.~")
 _MAX_NOISE = 200
 _WORD = re.compile(r"\w", re.UNICODE)

@@ -250,7 +250,7 @@ def _install_when_unused(
         _swap_files(files)
 
     end = time.monotonic() + _IDLE_WAIT_S
-    held = False
+    held_until = 0.0
     while True:
         _check_cancelled(cancel)
         if tracker.shutting_down:
@@ -262,8 +262,11 @@ def _install_when_unused(
         except OSError as e:
             # Held by a program that is not ours; the old files are back. That ends soon or not at all.
             logger.info("引擎檔案暫時無法替換: %s", type(e).__name__)
-            end = min(end, time.monotonic() + _HELD_WAIT_S) if not held else end
-            held = True
+            held_until = held_until or time.monotonic() + _HELD_WAIT_S
+            if time.monotonic() > held_until:
+                raise EngineInUse("引擎檔案被其他程式占用")
+        else:
+            held_until = 0.0  # in use by this program: its work ends sooner or later
         if time.monotonic() > end:
             raise EngineInUse("引擎使用中，暫時無法替換")
         time.sleep(0.2)

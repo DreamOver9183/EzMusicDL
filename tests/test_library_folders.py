@@ -377,18 +377,23 @@ def test_list_of_files_has_a_second_zero_of_its_own(name):
 
 
 def test_list_of_files_is_what_windows_gets(song, monkeypatch):
-    seen = []
+    seen, addresses = [], []
 
     class Api:
         @staticmethod
         def SHFileOperationW(pointer):
             operation = ctypes.cast(pointer, ctypes.POINTER(rb._SHFILEOPSTRUCTW)).contents
             address = ctypes.c_void_p.from_buffer(operation, rb._SHFILEOPSTRUCTW.pFrom.offset).value
+            addresses.append(address)
             seen.append((ctypes.wstring_at(address, len(str(song)) + 2), operation.wFunc, operation.fFlags))
             return 0
 
     monkeypatch.setattr(rb.ctypes, "windll", type("W", (), {"shell32": Api}))
+    made = []
+    real = rb._file_list
+    monkeypatch.setattr(rb, "_file_list", lambda path: made.append(real(path)) or made[-1])
     rb.WindowsShell().recycle(song)
+    assert addresses == [ctypes.addressof(made[0])], "Windows must get the list that ends correctly"
     assert seen == [(str(song) + "\0\0", 3, rb._FLAGS)] and song.exists()
 
 

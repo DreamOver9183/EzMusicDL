@@ -2975,6 +2975,12 @@ def check_names_and_playlists(app: Any, key: str) -> Tuple[int, List[Tuple[str, 
             spaced._save()
             _pump_events(root, 0.2)
             check(saved[-1:] == [expected], "dialog_spaces", f"{saved}")
+        spaced = EditSongDialog(view, title="Changed", artist="", original_title="A  B", uploader="", on_save=lambda *a: saved.append(a))
+        _pump_events(root, 0.4)
+        spaced.reset_button.invoke()
+        spaced._save()
+        _pump_events(root, 0.2)
+        check(saved[-1:] == [("", "")], "dialog_reset_spaces", f"{saved}")
 
         wb.submit("song")
         _pump_events(root, 0.5)

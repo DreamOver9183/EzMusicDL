@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """Download history: data, duplicate check, adding flow and page logic (M21-M23)."""
 
+import os
 import sqlite3
 import threading
 import time
@@ -178,6 +179,54 @@ def test_file_that_is_held_at_the_start_is_used_later(data_dir):
         holder.close()
     history.add_download(item(record_id="new"))
     assert history.available and history.search()[1] == 2
+
+
+def test_records_written_while_the_file_is_tried_again_are_not_lost(data_dir):
+    make_old(data_dir, old_row("a"))
+    holder = hold(data_dir)
+    history = open_history(data_dir)
+    threads = [
+        threading.Thread(target=history.add_download, args=(item(record_id=f"n{i}"),)) for i in range(3)
+    ]
+    for t in threads:
+        t.start()
+        time.sleep(0.3)  # the first one is trying by now, and the others must not give up
+    holder.close()
+    for t in threads:
+        t.join(20)
+    assert history.search()[1] == 4
+
+
+def test_backup_made_by_a_faster_program_is_enough(data_dir, monkeypatch):
+    make_old(data_dir, old_row("a"))
+    real = os.rename
+
+    def rename(source, target):
+        Path(target).write_bytes(b"of the other one")
+        real(source, target)
+
+    with monkeypatch.context() as m:
+        m.setattr(hm.os, "rename", rename)
+        assert open_history(data_dir).available
+    assert (data_dir / hm.BACKUP_NAME).read_bytes() == b"of the other one"
+    assert sorted(p.name for p in data_dir.iterdir()) == [hm.BACKUP_NAME, "download_history.db"]
+
+
+def test_backup_that_is_held_is_tried_again_later(data_dir, monkeypatch):
+    make_old(data_dir, old_row("a"))
+    with monkeypatch.context() as m:
+        m.setattr(hm.os, "rename", lambda *a: (_ for _ in ()).throw(PermissionError("held")))
+        history = open_history(data_dir)
+        assert not history.available
+    assert history.search()[1] == 1 and (data_dir / hm.BACKUP_NAME).exists()
+
+
+def test_leftover_of_an_interrupted_backup_is_removed(data_dir):
+    make_old(data_dir, old_row("a"))
+    (data_dir / f"{hm.BACKUP_NAME}.0123.tmp").write_bytes(b"half")
+    (data_dir / "other.tmp").write_bytes(b"keep")
+    open_history(data_dir)
+    assert sorted(p.name for p in data_dir.iterdir()) == [hm.BACKUP_NAME, "download_history.db", "other.tmp"]
 
 
 def test_damaged_file_is_not_tried_again(data_dir, monkeypatch):
@@ -704,6 +753,15 @@ def test_old_downloads_and_other_formats_do_not_count_as_new_duplicates(real_wor
     jobs.pop()()
     controller.poll()
     assert controller.duplicate_prompt is None and len(queued(manager)) == 6
+
+
+@pytest.mark.parametrize("fmt", ["mp3_320", "opus"])
+def test_what_is_waiting_counts_however_long_it_waits(real_workbench, fmt):
+    controller, manager, jobs = real_workbench
+    [item_id] = manager.add_entries([entry("aaaaaaaaaaa")], audio_format=fmt)
+    manager.get_download_item(item_id).created_at = 5.0
+    assert manager.find_new_duplicates([B, A], fmt, time.time()) == {1: IN_QUEUE}
+    assert manager.find_new_duplicates([A], "m4a", time.time()) == {}
 
 
 def test_failed_recheck_does_not_keep_anybody_from_downloading(real_workbench, monkeypatch):

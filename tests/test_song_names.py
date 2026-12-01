@@ -188,7 +188,7 @@ def test_title_cannot_keep_the_program_busy(text):
     "text, noise",
     [
         ("Official Video", True), ("official m/v", True), ("完整版", True), ("Ver.", True), ("Color Coded Lyrics", True),
-        ("動態歌詞版", True), ("[4K] HD", False), ("4K / HD", True), ("videos", False), ("live video", False),
+        ("動態歌詞版", True), ("[4K] HD", False), ("4K / HD", True), ("color", False), ("color coded", True), ("ColorCoded", True), ("videos", False), ("live video", False),
         ("...", False), ("", False), ("video" * 100, False),
     ],
 )
@@ -322,6 +322,68 @@ def test_existing_folder_is_used_and_nothing_in_it_is_touched(manager, settings)
     assert (folder / "As on YouTube.mp3").read_bytes() == b"mine"
 
 
+@pytest.mark.parametrize("cover", [False, True])
+def test_folder_that_became_a_link_to_its_new_place_is_not_written_to(manager, settings, tmp_path, cover, monkeypatch):
+    """Everything is still found behind the link, so nothing but the check itself refuses."""
+    folder = Path(settings.get_output_directory()) / "List"
+    elsewhere = tmp_path / "elsewhere"
+    calls, seen = [], []
+
+    def download(url, output, spec, extra_args=None, progress_callback=None, **k):
+        calls.append(1)
+        if len(calls) == 2:
+            [task] = list(elsewhere.iterdir())
+            seen.append(sorted(p.name for p in task.iterdir()))
+        home = Path(next(a for a in extra_args if a.startswith("home:"))[5:])
+        (home / "a.mp3").write_bytes(b"x")
+        (home / "extra.jpg").write_bytes(b"x")
+        if len(calls) > 1:
+            seen.append(sorted(p.name for p in home.iterdir()))
+        if not is_link(folder):
+            folder.rename(elsewhere)
+        assert len(calls) > 1 or subprocess.run(["cmd", "/c", "mklink", "/J", str(folder), str(elsewhere)], capture_output=True).returncode == 0
+        if cover and len(calls) == 1:
+            progress_callback({"stage": "embedding", "cover_failed": True})
+            return 1
+        progress_callback({"stage": "completed", "percent": 100.0, "filepath": str(home / "a.mp3")})
+        return 0
+
+    monkeypatch.setattr(ytdlp_wrapper, "download", download)
+    [item_id] = manager.add_entries([{"url": URL, "title": "t"}], audio_format="mp3_320", embed_thumbnail=cover, subfolder="List")
+    item = manager.get_download_item(item_id)
+    assert wait_for(lambda: item_id not in manager.active_downloads)
+    assert item.status == DownloadStatus.FAILED and len(calls) == (2 if cover else 1)
+    [task_dir] = list(elsewhere.iterdir())
+    assert sorted(p.name for p in task_dir.iterdir()) == ["a.mp3", "extra.jpg"]
+    assert not cover or seen[0] == ["a.mp3", "extra.jpg"], "cleaned up before the second attempt"
+
+
+def test_closing_with_a_damaged_entry_in_the_queue(manager, settings):
+    item = DownloadItem(id="a" * 32, url=URL, title="t", subfolder="x", output_path=5)
+    item.status = DownloadStatus.DOWNLOADING
+    manager.download_queue.append(item)
+    manager._cancel_events[item.id] = event = threading.Event()
+    manager.active_downloads[item.id] = threading.current_thread()
+    manager.stop_all_downloads()
+    assert event.is_set()
+    manager._remove_items(lambda i: True)
+
+
+def test_folder_name_leaves_room_for_the_songs(manager, settings):
+    deep = "C:\\" + "d" * 110
+    [item_id] = manager.add_entries([{"url": URL, "title": "t"}], audio_format="mp3_320", output_path=deep, subfolder="x" * 300)
+    assert len(manager.get_download_item(item_id).subfolder) == 37
+    [item_id] = manager.add_entries([{"url": URL, "title": "t"}], audio_format="mp3_320", output_path="C:\\m", subfolder="x" * 300)
+    assert len(manager.get_download_item(item_id).subfolder) == 80
+    [item_id] = manager.add_entries([{"url": URL, "title": "t"}], audio_format="mp3_320", output_path="C:\\" + "d" * 220, subfolder="x" * 300)
+    assert len(manager.get_download_item(item_id).subfolder) == 20
+
+
+def test_joiners_stay_in_the_tags():
+    [_, value] = metadata_args(title="\U0001f468\u200d\U0001f469 a\u200cb")
+    assert "\U0001f468\u200d\U0001f469 a\u200cb" in value
+
+
 @pytest.mark.parametrize("when", ["before the worker", "while downloading", "remove", "stop"])
 def test_nothing_behind_a_link_is_cleaned_up(manager, settings, tmp_path, when, monkeypatch):
     """The folder was replaced by a junction meanwhile, and a folder of that name exists behind it."""
@@ -417,12 +479,12 @@ def test_damaged_queue_file(settings, number, digits):
     path = settings.settings_dir / "download_queue.json"
     path.parent.mkdir(parents=True, exist_ok=True)
     raw = {"id": "a", "url": URL, "title": "t", "status": "pending", "track_number": number, "track_digits": digits}
-    raw.update(custom_title=5, custom_artist=None, subfolder=["x"])
+    raw.update(custom_title=5, custom_artist=None, subfolder=["x"], output_path=7)
     path.write_text(json.dumps([raw]), encoding="utf-8")
     m = DownloadManager(settings)
     [item] = m.get_queue()
     assert (item.track_number, item.track_digits) == (0, 2)
-    assert (item.custom_title, item.custom_artist, item.subfolder) == ("", "", "")
+    assert (item.custom_title, item.custom_artist, item.subfolder, item.output_path) == ("", "", "", "")
     m.stop_all_downloads()
 
 

@@ -70,6 +70,10 @@ def _small_int(value, default: int, largest: int) -> int:
     return value if isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= largest else default
 
 
+# Path of the download folder and name of the playlist folder together
+_ROOM_FOR_FOLDER = 150
+
+
 def _in_linked_folder(item) -> bool:
     """The playlist folder is a link by now: nothing behind it may be written or cleaned up."""
     return bool(item.subfolder) and is_link(item.output_path)
@@ -372,7 +376,11 @@ class DownloadManager:
     ) -> List[str]:
         """Add structured track entries non-blockingly without immediate network calls."""
         resolved_output = output_path or self.settings_manager.get_output_directory()
-        folder_name = sanitize_name(subfolder, limit=80) if subfolder else ""
+        folder_name = ""
+        if subfolder:
+            # A long name in a deep folder would leave no room for the songs
+            room = _ROOM_FOR_FOLDER - len(str(output_path or self.settings_manager.get("output_directory") or ""))
+            folder_name = sanitize_name(subfolder, limit=max(20, min(80, room)))
         if folder_name:
             resolved_output = str(Path(resolved_output) / folder_name)
 
@@ -624,17 +632,17 @@ class DownloadManager:
                     evt = self._cancel_events.get(item.id)
                     if evt is not None:
                         events_to_set.append(evt)
-                    if not _in_linked_folder(item):
-                        active_task_dirs.append((item.output_path, item.id))
+                    active_task_dirs.append(item)
 
         for evt in events_to_set:
             evt.set()
 
         process_tracker.tracker.shutdown()
 
-        for out_path, tid in active_task_dirs:
+        for item in active_task_dirs:
             try:
-                clean_task_dir_keep_partial(out_path, tid)
+                if not _in_linked_folder(item):
+                    clean_task_dir_keep_partial(item.output_path, item.id)
             except Exception as e:
                 self.logger.debug("stop_all_downloads cleanup error: %s", e)
 
@@ -1737,9 +1745,10 @@ class DownloadManager:
             active_ids = set(self.active_downloads.keys())
 
         for item in removed_items:
-            if item.id not in active_ids and not _in_linked_folder(item):
+            if item.id not in active_ids:
                 try:
-                    remove_task_dir(item.output_path, item.id)
+                    if not _in_linked_folder(item):
+                        remove_task_dir(item.output_path, item.id)
                 except Exception as e:
                     self.logger.debug("Failed to remove task dir for item %s: %s", item.id, e)
 
@@ -1770,7 +1779,7 @@ class DownloadManager:
                 download_item = DownloadItem(**item_dict)
                 download_item.track_number = _small_int(download_item.track_number, 0, 99999)
                 download_item.track_digits = _small_int(download_item.track_digits, 2, 5)
-                for name in ("custom_title", "custom_artist", "subfolder"):
+                for name in ("custom_title", "custom_artist", "subfolder", "output_path"):
                     if not isinstance(getattr(download_item, name), str):
                         setattr(download_item, name, "")
 
