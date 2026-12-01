@@ -70,6 +70,11 @@ def _small_int(value, default: int, largest: int) -> int:
     return value if isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= largest else default
 
 
+def _in_linked_folder(item) -> bool:
+    """The playlist folder is a link by now: nothing behind it may be written or cleaned up."""
+    return bool(item.subfolder) and is_link(item.output_path)
+
+
 class _WriteJsonResult:
     def __init__(self, status: str, error: Optional[Exception] = None):
         self.status = status  # "success", "timeout", "error"
@@ -619,7 +624,8 @@ class DownloadManager:
                     evt = self._cancel_events.get(item.id)
                     if evt is not None:
                         events_to_set.append(evt)
-                    active_task_dirs.append((item.output_path, item.id))
+                    if not _in_linked_folder(item):
+                        active_task_dirs.append((item.output_path, item.id))
 
         for evt in events_to_set:
             evt.set()
@@ -960,7 +966,7 @@ class DownloadManager:
                 )
                 attempt_started = time.perf_counter()
                 try:
-                    if download_item.subfolder and is_link(raw_output_dir):
+                    if _in_linked_folder(download_item):
                         raise OSError("播放清單資料夾是連結，無法使用")
                     clean_task_dir_keep_partial(raw_output_dir, download_item.id)
                     task_dir = create_task_dir(raw_output_dir, download_item.id)
@@ -1025,7 +1031,8 @@ class DownloadManager:
                             is_cancelled = True
                             break
 
-                        clean_task_dir_keep_partial(raw_output_dir, download_item.id)
+                        if not _in_linked_folder(download_item):
+                            clean_task_dir_keep_partial(raw_output_dir, download_item.id)
 
                         if (
                             cancel_event.is_set()
@@ -1128,6 +1135,8 @@ class DownloadManager:
                             is_cancelled = True
                             break
 
+                        if _in_linked_folder(download_item):
+                            raise OSError("播放清單資料夾是連結，無法使用")
                         # Move file outside lock
                         output_dir = Path(raw_output_dir)
                         final_dest = move_to_output(
@@ -1372,11 +1381,14 @@ class DownloadManager:
                             action = "clean_task_dir_keep_partial"
 
                 try:
+                    linked = _in_linked_folder(download_item)
                     if action == "remove_task_dir":
-                        remove_task_dir(raw_output_dir, download_item.id)
+                        if not linked:
+                            remove_task_dir(raw_output_dir, download_item.id)
                         performed_full_remove = True
                     elif action == "clean_task_dir_keep_partial":
-                        clean_task_dir_keep_partial(raw_output_dir, download_item.id)
+                        if not linked:
+                            clean_task_dir_keep_partial(raw_output_dir, download_item.id)
                         performed_partial_clean = True
                 except Exception as e:
                     self.logger.debug("Task dir cleanup error in worker finally: %s", e)
@@ -1725,7 +1737,7 @@ class DownloadManager:
             active_ids = set(self.active_downloads.keys())
 
         for item in removed_items:
-            if item.id not in active_ids:
+            if item.id not in active_ids and not _in_linked_folder(item):
                 try:
                     remove_task_dir(item.output_path, item.id)
                 except Exception as e:
@@ -1756,6 +1768,11 @@ class DownloadManager:
                 if item_dict.pop("normalizing", False):
                     item_dict["skip_normalize"] = True
                 download_item = DownloadItem(**item_dict)
+                download_item.track_number = _small_int(download_item.track_number, 0, 99999)
+                download_item.track_digits = _small_int(download_item.track_digits, 2, 5)
+                for name in ("custom_title", "custom_artist", "subfolder"):
+                    if not isinstance(getattr(download_item, name), str):
+                        setattr(download_item, name, "")
 
                 if not download_item.audio_format:
                     if not download_item.audio_quality_label:

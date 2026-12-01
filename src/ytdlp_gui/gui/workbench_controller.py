@@ -593,6 +593,8 @@ class WorkbenchController:
             return
 
         playlist_title = str(getattr(playlist_result, "title", "") or "")
+        if not any(isinstance(e.get("playlist_index"), int) for e in entries):
+            playlist_title = ""  # the link led to a single song, and this is its title
         notices: List[str] = []
         if getattr(playlist_result, "truncated", False):
             notices.append("僅顯示前 50 首")

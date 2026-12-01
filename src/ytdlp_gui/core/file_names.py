@@ -10,7 +10,10 @@ _REPLACEMENTS = str.maketrans(
     {"<": "＜", ">": "＞", ":": "：", '"': "＂", "/": "⧸", "\\": "⧹", "|": "｜", "?": "？", "*": "＊"}
 )
 # Invisible direction marks can make "song<reversed>3pm.exe" look like something it is not
-_INVISIBLE = {0x200B, 0x200E, 0x200F, 0x2028, 0x2029, 0xFEFF, *range(0x202A, 0x202F), *range(0x2066, 0x206A)}
+_INVISIBLE = {
+    0x00AD, 0x061C, 0x180E, 0x200B, 0x200E, 0x200F, 0x2028, 0x2029, 0xFEFF,
+    *range(0x202A, 0x202F), *range(0x2060, 0x2070), *range(0xE0000, 0xE0080),
+}
 _RESERVED = re.compile(r"(con|prn|aux|nul|conin\$|conout\$|com[0-9¹²³]|lpt[0-9¹²³])(\..*)?", re.IGNORECASE)
 MAX_NAME = 180
 _MAX_PATH = 255
@@ -23,7 +26,7 @@ def _utf16_length(text: str) -> int:
 
 def _shorten(text: str, limit: int) -> str:
     """Windows counts UTF-16 units; a character outside the BMP is never cut in half."""
-    while _utf16_length(text) > limit:
+    while text and _utf16_length(text) > limit:
         text = text[:-1]
     return text
 

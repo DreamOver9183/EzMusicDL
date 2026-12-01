@@ -15,6 +15,7 @@ import subprocess
 import tempfile
 import threading
 import time
+import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple, Union
@@ -116,7 +117,8 @@ def metadata_args(**fields: str) -> List[str]:
     """
     args: List[str] = []
     for field_name, text in fields.items():
-        clean = "".join(c for c in str(text or "") if c.isprintable()).strip()
+        # Joiners stay: emoji and several scripts are made of them
+        clean = "".join(c for c in str(text or "") if unicodedata.category(c) not in ("Cc", "Cs", "Zl", "Zp")).strip()
         if clean and re.fullmatch(r"[a-z_]+", field_name):
             escaped = clean.replace("%", "%%").replace(":", "\\:")
             args += ["--parse-metadata", f"pre_process:={escaped}=:=(?P<meta_{field_name}>.+)="]

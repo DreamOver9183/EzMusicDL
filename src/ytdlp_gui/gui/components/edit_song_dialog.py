@@ -25,6 +25,7 @@ class EditSongDialog(ctk.CTkToplevel):
         super().__init__(parent, **kwargs)
         self.original_title, self.uploader = original_title, uploader
         self._on_save = on_save
+        self._shown = (title, artist)
         self.title("修改歌名與演出者")
         self.configure(fg_color=COLORS["bg_surface"])
         self.geometry("520x280")
@@ -126,6 +127,8 @@ class EditSongDialog(ctk.CTkToplevel):
     def _save(self) -> None:
         title = " ".join(self.title_entry.get().split())[:MAX_LENGTH]
         artist = " ".join(self.artist_entry.get().split())[:MAX_LENGTH]
-        # The original title is not a change
+        # Only what the user typed is a change, not the spaces that were tidied up
+        if self.title_entry.get() == self._shown[0]:
+            title = self._shown[0]
         self._on_save("" if title == self.original_title else title, artist)
         self.destroy()

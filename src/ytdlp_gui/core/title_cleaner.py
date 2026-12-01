@@ -16,12 +16,14 @@ class Suggestion(NamedTuple):
 
 
 # A bracket or a trailing part is dropped only when it consists of nothing but these
-_NOISE_WORDS = (
-    r"official|music|video|videoclip|clip|audio|lyrics?|visuali[sz]er|mv|m/v|pv|hd|hq|uhd|fhd|4k|8k|1080p|720p|60fps|"
-    r"full|version|ver\.?|with|in|high|quality|color\s?coded|performance|teaser|"
-    r"官方|完整版|完整|高清|高畫質|高音質|無損|歌詞版|歌詞|歌词|動態歌詞|动态歌词|中文字幕|字幕|音樂錄影帶|音乐录影带|影片|視頻|视频|正式版|首播|原版|版"
+_NOISE_WORDS = tuple(
+    "official music video videoclip clip audio lyric lyrics visualizer visualiser mv m/v pv hd hq uhd fhd 4k 8k 1080p "
+    "720p 60fps full version ver with in high quality color coded colorcoded performance teaser "
+    "官方 完整 高清 高畫質 高音質 無損 歌詞 歌词 動態歌詞 动态歌词 中文字幕 字幕 音樂錄影帶 音乐录影带 影片 視頻 视频 "
+    "正式版 首播 原版 版".split()
 )
-_NOISE = re.compile(rf"(?:{_NOISE_WORDS}|[\s\-–—_/|｜·・,，:：!！.~])+", re.IGNORECASE)
+_NOISE_SEPARATORS = frozenset("-–—_/|｜·・,，:：!！.~")
+_MAX_NOISE = 200
 _WORD = re.compile(r"\w", re.UNICODE)
 _BRACKETS: Tuple[Tuple[str, str], ...] = (("(", ")"), ("[", "]"), ("（", "）"), ("【", "】"), ("「", "」"), ("『", "』"), ("《", "》"), ("<", ">"), ("{", "}"))
 _QUOTES: Tuple[Tuple[str, str], ...] = (("《", "》"), ("【", "】"), ("「", "」"), ("『", "』"))
@@ -32,7 +34,20 @@ _CHANNEL_SUFFIX = re.compile(
 
 
 def _is_noise(text: str) -> bool:
-    return bool(_WORD.search(text)) and bool(_NOISE.fullmatch(text.strip()))
+    """
+    Nothing but the words above and separators. Not a regular expression: the uploader chooses the text, and
+    words that overlap (版 and 完整版) would let a title keep the program busy for hours.
+    """
+    text = text.strip().lower()
+    if not _WORD.search(text) or len(text) > _MAX_NOISE:
+        return False
+    reachable = {0}
+    for position in range(len(text)):
+        if position in reachable:
+            if text[position].isspace() or text[position] in _NOISE_SEPARATORS:
+                reachable.add(position + 1)
+            reachable.update(position + len(word) for word in _NOISE_WORDS if text.startswith(word, position))
+    return len(text) in reachable
 
 
 def _tidy(text: str) -> str:

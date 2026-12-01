@@ -2967,6 +2967,15 @@ def check_names_and_playlists(app: Any, key: str) -> Tuple[int, List[Tuple[str, 
         _pump_events(root, 0.6)
         check(not view.folder_switch.get() and not view.number_switch.get() or view._playlist_shown == "我的清單", "playlist_again")
 
+        saved: List[Any] = []
+        for typed, expected in (("", ("", "")), (" x", ("A B x", ""))):
+            spaced = EditSongDialog(view, title="A  B", artist="", original_title="A  B", uploader="", on_save=lambda *a: saved.append(a))
+            _pump_events(root, 0.4)
+            spaced.title_entry.insert("end", typed)
+            spaced._save()
+            _pump_events(root, 0.2)
+            check(saved[-1:] == [expected], "dialog_spaces", f"{saved}")
+
         wb.submit("song")
         _pump_events(root, 0.5)
         view.edit_button.invoke()

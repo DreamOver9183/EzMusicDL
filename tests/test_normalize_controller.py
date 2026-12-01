@@ -463,6 +463,7 @@ def _app(log, writing):
         setattr(app, name, _Recorder(log, name))
     app.normalize_controller = _Recorder(log, "normalize_controller")
     app.normalize_controller.__dict__["is_writing"] = writing
+    app.workbench_controller.__dict__["unanswered_count"] = 0
     return app
 
 
@@ -477,6 +478,18 @@ def test_closing_asks_while_songs_are_being_written(monkeypatch, writing, answer
     assert ("root.destroy" in log) is closes
     if closes:
         assert log.index("normalize_controller.shutdown") < log.index("download_manager.stop_all_downloads")
+
+
+@pytest.mark.parametrize("answer", [False, True])
+def test_closing_asks_while_songs_are_waiting_for_an_answer(monkeypatch, answer):
+    from ytdlp_gui.gui import main_window
+
+    log, asked = [], []
+    monkeypatch.setattr(main_window.messagebox, "askyesno", lambda *a, **k: (asked.append(a), answer)[1])
+    app = _app(log, False)
+    app.workbench_controller.__dict__["unanswered_count"] = 1
+    app.on_closing()
+    assert len(asked) == 1 and ("root.destroy" in log) is answer
 
 
 def test_update_exit_stops_normalization_first(monkeypatch):

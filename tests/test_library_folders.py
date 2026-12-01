@@ -4,10 +4,15 @@
 import ctypes
 import os
 import subprocess
+import sys
+import types
+import time
 import threading
 from pathlib import Path
 
 import pytest
+
+from ytdlp_gui.core.settings_manager import SettingsManager
 
 from ytdlp_gui.gui.library_controller import LibraryController
 from ytdlp_gui.gui.library_model import (
@@ -224,6 +229,83 @@ def test_file_that_fits_into_the_bin_is_moved(song):
     assert attempt(song, Shell(settings={"MaxCapacity": 1, "NukeOnDelete": 0, "NoRecycleFiles": 0}))[0]
 
 
+def test_capacity_is_counted_in_megabytes():
+    shell = Shell(settings={"MaxCapacity": 3})
+    assert rb._refusal(Path("C:\\a.mp3"), 3 * 1024 * 1024, shell) == ""
+    assert rb._refusal(Path("C:\\a.mp3"), 3 * 1024 * 1024 + 1, shell) == rb.MSG_TOO_LARGE
+
+
+@pytest.mark.parametrize("attribute", [0x400, 0x1000, 0x40000, 0x400000])
+def test_files_of_a_cloud_drive_are_refused(song, monkeypatch, attribute):
+    shell = Shell()
+    real = os.lstat(song)
+    fake = types.SimpleNamespace(
+        st_mode=real.st_mode, st_size=real.st_size, st_mtime=real.st_mtime, st_file_attributes=0x20 | attribute
+    )
+    with monkeypatch.context() as m:
+        m.setattr(rb.os, "lstat", lambda path: fake)
+        result = move_to_recycle_bin(song, real.st_size, real.st_mtime, shell)
+    assert result == (False, rb.MSG_CLOUD) and shell.recycled == [] and song.exists()
+
+
+class Registry:
+    HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE = "user", "machine"
+
+    def __init__(self, **values):
+        self.values = values
+
+    def OpenKey(self, hive, key):
+        import contextlib
+
+        if self.values.get(hive) is PermissionError:
+            raise PermissionError("denied")
+        if hive not in self.values:
+            raise FileNotFoundError(key)
+        return contextlib.nullcontext(hive)
+
+    def QueryValueEx(self, hive, name):
+        return self.values[hive], 4
+
+
+@pytest.mark.parametrize(
+    "values, name, expected",
+    [
+        ({}, "NukeOnDelete", None),
+        ({"user": 0}, "NukeOnDelete", 0),
+        ({"user": 1}, "NukeOnDelete", 1),
+        ({"machine": 1}, "NukeOnDelete", 1),
+        ({"user": 0, "machine": 1}, "NoRecycleFiles", 1),
+        ({"user": 1, "machine": 0}, "NoRecycleFiles", 1),
+        ({"user": 10, "machine": 5}, "MaxCapacity", 5),
+    ],
+)
+def test_the_more_careful_setting_counts(monkeypatch, values, name, expected):
+    monkeypatch.setitem(sys.modules, "winreg", Registry(**values))
+    assert rb.WindowsShell().setting("key", name) == expected
+
+
+@pytest.mark.parametrize("values", [{"user": PermissionError}, {"machine": PermissionError, "user": 0}, {"user": b"\x01"}, {"user": "1"}])
+def test_setting_that_cannot_be_read_means_no(song, monkeypatch, values):
+    monkeypatch.setitem(sys.modules, "winreg", Registry(**values))
+
+    class Unreadable(Shell):
+        def setting(self, key, name):
+            return rb.WindowsShell.setting(self, key, name)
+
+    shell = Unreadable()
+    assert attempt(song, shell) == (False, rb.MSG_NO_BIN) and shell.recycled == []
+
+
+@pytest.mark.parametrize("text", ["C:\\List.\\a.mp3", "C:\\List \\a.mp3", "C:\\a.mp3.", "C:\\a.mp3 "])
+def test_names_that_windows_reads_differently_are_refused(text):
+    assert rb._refusal(Path(text), 1, Shell()) == rb.MSG_NOT_A_FILE
+
+
+def test_length_is_counted_like_windows_does():
+    text = "C:\\" + "\U0001f3b5" * 130 + ".mp3"
+    assert len(text) < 259 and rb._refusal(Path(text), 1, Shell()) == rb.MSG_NO_BIN
+
+
 @pytest.mark.parametrize("kind", ["size", "older", "newer"])
 def test_refuses_a_file_that_is_not_the_one_in_the_list(song, kind):
     shell = Shell()
@@ -286,7 +368,15 @@ def test_structure_matches_windows():
     assert rb._SHFILEOPSTRUCTW.pFrom.offset == (16 if ctypes.sizeof(ctypes.c_void_p) == 8 else 8)
 
 
-def test_list_of_files_ends_with_two_zeros(song, monkeypatch):
+@pytest.mark.parametrize("name", ["a.mp3", "夜曲.mp3", "\U0001f3b5.mp3"])
+def test_list_of_files_has_a_second_zero_of_its_own(name):
+    text = "C:\\" + name
+    files = rb._file_list(Path(text))
+    content = ctypes.wstring_at(files, ctypes.sizeof(files) // ctypes.sizeof(ctypes.c_wchar))
+    assert content == text + "\0\0"
+
+
+def test_list_of_files_is_what_windows_gets(song, monkeypatch):
     seen = []
 
     class Api:
@@ -300,6 +390,67 @@ def test_list_of_files_ends_with_two_zeros(song, monkeypatch):
     monkeypatch.setattr(rb.ctypes, "windll", type("W", (), {"shell32": Api}))
     rb.WindowsShell().recycle(song)
     assert seen == [(str(song) + "\0\0", 3, rb._FLAGS)] and song.exists()
+
+
+def test_abort_is_reported_by_windows(song, monkeypatch):
+    class Api:
+        @staticmethod
+        def SHFileOperationW(pointer):
+            ctypes.cast(pointer, ctypes.POINTER(rb._SHFILEOPSTRUCTW)).contents.fAnyOperationsAborted = 1
+            return 0
+
+    monkeypatch.setattr(rb.ctypes, "windll", type("W", (), {"shell32": Api}))
+    assert rb.WindowsShell().recycle(song) == (0, True)
+
+
+def test_volume_page_lists_the_first_level_only(tmp_path):
+    from ytdlp_gui.gui.normalize_controller import NormalizeController
+
+    make(tmp_path / "music" / "List", "deep.mp3")
+    make(tmp_path / "music", "top.mp3")
+    c = NormalizeController(SettingsManager(), lambda: str(tmp_path / "music"))
+    c.refresh()
+    end = time.monotonic() + 10
+    while not c.rows and time.monotonic() < end:
+        c.poll()
+        time.sleep(0.01)
+    c.shutdown()
+    assert [r.name for r in c.rows] == ["top"]
+
+
+def test_folders_with_a_dot_at_the_end_are_not_listed(tmp_path, monkeypatch):
+    """Windows reads "List." as "List": its songs would be shown twice, and moved from the other folder."""
+    from ytdlp_gui.gui import library_model
+
+    make(tmp_path / "music" / "List", "a.mp3")
+    real = os.scandir
+
+    class Entry:
+        def __init__(self, entry, name):
+            self._entry, self.name, self.path = entry, name, os.path.join(os.path.dirname(entry.path), name)
+
+        def __getattr__(self, name):
+            return getattr(self._entry, name)
+
+    class Scan:
+        def __init__(self, entries):
+            self.entries = entries
+
+        def __enter__(self):
+            return iter(self.entries)
+
+        def __exit__(self, *a):
+            return None
+
+    def scandir(path):
+        with real(path) as it:
+            entries = list(it)
+        return Scan(entries + [Entry(e, e.name + end) for e in entries if e.is_dir() for end in (".", " ")])
+
+    with monkeypatch.context() as m:
+        m.setattr(library_model.os, "scandir", scandir)
+        result = library_model.scan_library_with_folders(tmp_path / "music")
+    assert [(t.folder, t.name) for t in result.tracks] == [("List", "a")]
 
 
 # ---- controller ---------------------------------------------------------------------------------------------------

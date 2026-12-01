@@ -25,6 +25,7 @@ TEXTS = [
     ("back\\slash \\: \\1 end\\", "a=b=c=:=x"),
     ("title", "artist"),
     ("emoji \U0001F3B5 RTL שלום", "日本語 — ñ"),
+    ("\U0001F468\u200d\U0001F469\u200d\U0001F467 a\u200cb", "A\u00adB"),
     ("(?P<x>.*) [a-z]+ $^", "{braces} |pipe| ~ ; &&"),
     (":starts", "ends:"),
     ("很長" * 100, "x" * 200),

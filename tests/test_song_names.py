@@ -58,6 +58,7 @@ def wait_for(condition, seconds=15.0):
         ("C:", "C："),
         ("song\u202e3pm.exe", "song3pm.exe"),
         ("a\u200bb\ufeffc", "abc"),
+        ("a\u061cb\u180ec\u2060d\u00ade\U000e0041f", "abcdef"),
         ("e\u0301", "é"),
         ("a   b", "a b"),
         ("100% %(title)s", "100% %(title)s"),
@@ -174,6 +175,27 @@ def test_suggestions(title, uploader, expected):
 @pytest.mark.parametrize("word", ["Live", "Remix", "Cover", "Acoustic", "Instrumental", "現場版", "翻唱", "feat. X", "Remastered 2011"])
 def test_what_says_something_about_the_version_is_kept(word):
     assert word in suggest(f"Artist - Song ({word})", "").title
+
+
+@pytest.mark.parametrize("text", ["A " + "完整版" * 32 + "x", "A " + "ver." * 24 + "x", "A (" + "歌詞版" * 60 + "x)", "video" * 40 + "x"])
+def test_title_cannot_keep_the_program_busy(text):
+    started = time.monotonic()
+    suggest(text, text)
+    assert time.monotonic() - started < 1
+
+
+@pytest.mark.parametrize(
+    "text, noise",
+    [
+        ("Official Video", True), ("official m/v", True), ("完整版", True), ("Ver.", True), ("Color Coded Lyrics", True),
+        ("動態歌詞版", True), ("[4K] HD", False), ("4K / HD", True), ("videos", False), ("live video", False),
+        ("...", False), ("", False), ("video" * 100, False),
+    ],
+)
+def test_noise(text, noise):
+    from ytdlp_gui.core.title_cleaner import _is_noise
+
+    assert _is_noise(text) is noise
 
 
 @pytest.mark.parametrize("number", range(9))
@@ -300,6 +322,53 @@ def test_existing_folder_is_used_and_nothing_in_it_is_touched(manager, settings)
     assert (folder / "As on YouTube.mp3").read_bytes() == b"mine"
 
 
+@pytest.mark.parametrize("when", ["before the worker", "while downloading", "remove", "stop"])
+def test_nothing_behind_a_link_is_cleaned_up(manager, settings, tmp_path, when, monkeypatch):
+    """The folder was replaced by a junction meanwhile, and a folder of that name exists behind it."""
+    from ytdlp_gui.core.task_files import task_dir_for
+
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    folder = Path(settings.get_output_directory()) / "List"
+    monkeypatch.setattr(manager, "_process_queue", lambda: None)
+    [item_id] = manager.add_entries([{"url": URL, "title": "t"}], audio_format="mp3_320", embed_thumbnail=False, subfolder="List")
+    item = manager.get_download_item(item_id)
+    foreign = task_dir_for(outside, item_id)
+    foreign.mkdir()
+    (foreign / "keep.txt").write_bytes(b"x")
+
+    def replace_by_link(*args, **kwargs):
+        if folder.exists():
+            folder.rename(tmp_path / "moved away")
+        assert subprocess.run(["cmd", "/c", "mklink", "/J", str(folder), str(outside)], capture_output=True).returncode == 0
+
+    if when == "while downloading":
+        def download(url, output, spec, extra_args=None, progress_callback=None, **k):
+            home = Path(next(a for a in extra_args if a.startswith("home:"))[5:])
+            (home / "a.mp3").write_bytes(b"x")
+            replace_by_link()
+            progress_callback({"stage": "completed", "percent": 100.0, "filepath": str(home / "a.mp3")})
+            return 0
+
+        monkeypatch.setattr(ytdlp_wrapper, "download", download)
+    else:
+        replace_by_link()
+    if when == "remove":
+        manager.remove_download(item_id)
+    elif when == "stop":
+        item.status = DownloadStatus.DOWNLOADING
+        manager._cancel_events[item_id] = threading.Event()
+        manager.active_downloads[item_id] = threading.current_thread()
+        manager.stop_all_downloads()
+    else:
+        worker = threading.Thread(target=lambda: DownloadManager._process_queue(manager))
+        worker.start()
+        worker.join(10)
+        assert wait_for(lambda: item.status in (DownloadStatus.FAILED, DownloadStatus.COMPLETED) and item_id not in manager.active_downloads)
+        assert item.status == DownloadStatus.FAILED
+    assert [p.name for p in foreign.iterdir()] == ["keep.txt"] and [p.name for p in outside.iterdir()] == [foreign.name]
+
+
 def test_folder_that_is_a_link_is_refused(manager, settings, tmp_path):
     outside = tmp_path / "outside"
     outside.mkdir()
@@ -341,6 +410,28 @@ def test_old_queue_file_can_be_loaded(settings):
     m = DownloadManager(settings)
     assert m.get_queue()[0] == DownloadItem(id="a", url=URL, title="t", audio_quality_label="MP3", created_at=m.get_queue()[0].created_at)
     m.stop_all_downloads()
+
+
+@pytest.mark.parametrize("number, digits", [("3", "x"), (3.0, 2.0), (None, None), (-1, 250), (10**9, True)])
+def test_damaged_queue_file(settings, number, digits):
+    path = settings.settings_dir / "download_queue.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    raw = {"id": "a", "url": URL, "title": "t", "status": "pending", "track_number": number, "track_digits": digits}
+    raw.update(custom_title=5, custom_artist=None, subfolder=["x"])
+    path.write_text(json.dumps([raw]), encoding="utf-8")
+    m = DownloadManager(settings)
+    [item] = m.get_queue()
+    assert (item.track_number, item.track_digits) == (0, 2)
+    assert (item.custom_title, item.custom_artist, item.subfolder) == ("", "", "")
+    m.stop_all_downloads()
+
+
+def test_name_without_any_room_is_not_shortened_forever():
+    done = []
+    thread = threading.Thread(target=lambda: done.append(final_stem("t", "C:\\m", ".mp3", "", 1, 250)), daemon=True)
+    thread.start()
+    thread.join(5)
+    assert done
 
 
 # ---- controller -----------------------------------------------------------------------------------------------------------
@@ -429,6 +520,34 @@ def test_playlist_options(workbench):
     # The numbers of the list itself, although only a part was selected
     assert [(e["track_number"], e["track_digits"]) for e in sent] == [(4, 3), (120, 3)]
     assert options["subfolder"] == "My List"
+
+
+def test_numbers_of_a_part_of_the_list_have_the_digits_of_the_whole_list(workbench):
+    c, manager = workbench
+    open_playlist(c)
+    c.toggle_selected(0)
+    c.request_selected("mp3_320", True, playlist_numbers=True)
+    c.poll()
+    [([sent], options)] = manager.added
+    assert (sent["track_number"], sent["track_digits"]) == (1, 3)
+
+
+def test_only_the_artist_can_be_changed(workbench):
+    c, manager = workbench
+    c.submit("song")
+    c.poll()
+    c.set_edit(c.candidates[0]["url"], "", "Artist")
+    c.request_selected("mp3_320", True)
+    c.poll()
+    [([sent], options)] = manager.added
+    assert (sent["custom_title"], sent["custom_artist"]) == ("", "Artist")
+
+
+def test_playlist_link_that_leads_to_a_single_song_is_not_a_playlist(workbench):
+    c, manager = workbench
+    c._parsers.playlist_result = PlaylistResult(title="A song", entries=[entry(1)])
+    open_playlist(c)
+    assert c.phase == "results" and c.playlist_title == ""
 
 
 def test_playlist_options_are_off_by_default(workbench):

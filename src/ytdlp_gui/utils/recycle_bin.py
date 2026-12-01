@@ -22,6 +22,7 @@ MSG_NOT_A_FILE = "這不是一般檔案，無法移到資源回收筒"
 MSG_NO_BIN = "這個位置沒有資源回收筒，為避免永久刪除，沒有移動檔案"
 MSG_BIN_OFF = "這個磁碟的資源回收筒已停用，為避免永久刪除，沒有移動檔案"
 MSG_TOO_LARGE = "檔案比資源回收筒的容量大，為避免永久刪除，沒有移動檔案"
+MSG_CLOUD = "這首歌由雲端硬碟管理，無法確定會進資源回收筒，沒有移動檔案"
 MSG_LOCKED = "檔案正在使用中，請先關閉播放它的程式"
 MSG_CANCELLED = "已取消，沒有移動檔案"
 MSG_FAILED = "無法移到資源回收筒"
@@ -31,6 +32,9 @@ _FO_DELETE = 3
 # No progress or error windows; undo (recycle bin) on; and a warning by Windows if it would delete for good
 _FLAGS = 0x0010 | 0x0040 | 0x0400 | 0x4000  # NOCONFIRMATION, ALLOWUNDO, NOERRORUI, WANTNUKEWARNING
 _MAX_PATH = 259
+# A file of a cloud drive that is not on this computer does not go to the recycle bin. Reparse points,
+# offline, recall on open, recall on data access.
+_CLOUD = 0x400 | 0x1000 | 0x40000 | 0x400000
 _BITBUCKET = r"Software\Microsoft\Windows\CurrentVersion\Explorer\BitBucket\Volume"
 _POLICIES = r"Software\Microsoft\Windows\CurrentVersion\Policies\Explorer"
 
@@ -50,6 +54,17 @@ class _SHFILEOPSTRUCTW(ctypes.Structure):
 
 class _SHQUERYRBINFO(ctypes.Structure):
     _fields_ = [("cbSize", ctypes.c_uint32), ("i64Size", ctypes.c_int64), ("i64NumItems", ctypes.c_int64)]
+
+
+class _NotCertain(Exception):
+    """A setting that decides whether files go to the bin could not be read."""
+
+
+def _file_list(path: Path) -> Any:
+    """What Windows expects: the path, its end, and the end of the list. Reading on would mean other files."""
+    text = str(path)
+    units = len(text.encode("utf-16-le")) // ctypes.sizeof(ctypes.c_wchar) if os.name == "nt" else len(text)
+    return ctypes.create_unicode_buffer(text, units + 2)
 
 
 class WindowsShell:
@@ -76,31 +91,37 @@ class WindowsShell:
     def setting(self, key: str, name: str) -> Optional[int]:
         import winreg
 
+        found = []
         for hive in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
             try:
                 with winreg.OpenKey(hive, key) as handle:
                     value, _ = winreg.QueryValueEx(handle, name)
-                    if isinstance(value, int):
-                        return value
-            except OSError:
+            except FileNotFoundError:
                 continue
-        return None
+            except OSError as e:
+                raise _NotCertain(name) from e
+            if not isinstance(value, int):
+                raise _NotCertain(name)
+            found.append(value)
+        if not found:
+            return None
+        # Where both say something, what is more careful counts
+        return min(found) if name == "MaxCapacity" else max(found)
 
     def recycle(self, path: Path) -> Tuple[int, bool]:
         """(error code of Windows, whether something was aborted)"""
-        operation = _SHFILEOPSTRUCTW(
-            wFunc=_FO_DELETE,
-            pFrom=str(path) + "\0",  # the list of files ends with a second zero
-            fFlags=_FLAGS,
-        )
+        files = _file_list(path)
+        operation = _SHFILEOPSTRUCTW(wFunc=_FO_DELETE, pFrom=ctypes.cast(files, ctypes.c_wchar_p), fFlags=_FLAGS)
         code = ctypes.windll.shell32.SHFileOperationW(ctypes.byref(operation))
         return int(code), bool(operation.fAnyOperationsAborted)
 
 
 def _refusal(path: Path, size: int, shell: Any) -> str:
     text = str(path)
-    if len(text) > _MAX_PATH or text.startswith("\\\\") or any(c in text for c in "*?\0"):
+    if len(text.encode("utf-16-le", "surrogatepass")) // 2 > _MAX_PATH or text.startswith("\\\\") or any(c in text for c in "*?\0"):
         return MSG_NO_BIN
+    if any(part[-1:] in (".", " ") for part in path.parts[1:]):
+        return MSG_NOT_A_FILE  # Windows drops these characters, which names another folder or file
     root = shell.drive_root(path)
     if not root or shell.drive_type(root) != _DRIVE_FIXED or not shell.has_bin(root):
         return MSG_NO_BIN
@@ -132,11 +153,10 @@ def move_to_recycle_bin(path: Any, size: int, mtime: float, shell: Optional[Any]
             info = os.lstat(target)
         except FileNotFoundError:
             return False, MSG_GONE
-        link = stat.S_ISLNK(info.st_mode) or bool(
-            getattr(info, "st_file_attributes", 0) & 0x400 and not stat.S_ISREG(info.st_mode)
-        )
-        if link or not stat.S_ISREG(info.st_mode):
+        if not stat.S_ISREG(info.st_mode):
             return False, MSG_NOT_A_FILE
+        if getattr(info, "st_file_attributes", 0) & _CLOUD:
+            return False, MSG_CLOUD
         if info.st_size != size or abs(info.st_mtime - mtime) > 1e-6:
             return False, MSG_CHANGED
 
@@ -151,6 +171,9 @@ def move_to_recycle_bin(path: Any, size: int, mtime: float, shell: Optional[Any]
             return False, MSG_CANCELLED
         logger.warning("移到資源回收筒失敗: code=%s", code)
         return False, MSG_LOCKED if code in (32, 33, 0x20, 0x21) else MSG_FAILED
+    except _NotCertain as e:
+        logger.warning("無法確認資源回收筒的設定: %s", e)
+        return False, MSG_NO_BIN
     except PermissionError:
         return False, MSG_LOCKED
     except Exception as e:

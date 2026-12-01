@@ -41,7 +41,8 @@ def _scan_directory(directory: Union[str, Path], label: str, tracks: List[Track]
                 if getattr(st, "st_file_attributes", 0) & 0x400 and not entry.is_file(follow_symlinks=False):
                     continue  # junction
                 if entry.is_dir(follow_symlinks=False):
-                    if not entry.name.startswith("."):  # task folders of running downloads
+                    # Task folders of running downloads; and names that Windows would read as another folder
+                    if not entry.name.startswith(".") and not entry.name.endswith((".", " ")):
                         folders.append(entry.name)
                     continue
                 if not entry.is_file(follow_symlinks=False):
